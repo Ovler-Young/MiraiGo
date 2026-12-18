@@ -104,6 +104,7 @@ type D88DGroupInfo struct {
 	IsModifyConfGroupName proto.Option[uint32]   `protobuf:"varint,81,opt"`
 	NoFingerOpenFlag      proto.Option[uint32]   `protobuf:"varint,82,opt"`
 	NoCodeFingerOpenFlag  proto.Option[uint32]   `protobuf:"varint,83,opt"`
+	LongGroupName         []byte                 `protobuf:"bytes,89,opt"`
 }
 
 type ReqGroupInfo struct {

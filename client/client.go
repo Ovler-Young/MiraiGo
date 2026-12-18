@@ -123,6 +123,7 @@ type QQClient struct {
 	highwayApplyUpSeq      atomic.Int32
 
 	groupListLock sync.Mutex
+	groupNameLock sync.Mutex
 }
 
 type QiDianAccountInfo struct {

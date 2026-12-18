@@ -111,6 +111,7 @@ message D88DGroupInfo
   optional uint32 isModifyConfGroupName = 81;
   optional uint32 noFingerOpenFlag = 82;
   optional uint32 noCodeFingerOpenFlag = 83;
+  optional bytes  longGroupName = 89;
 };
 
 message ReqGroupInfo

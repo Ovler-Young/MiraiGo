@@ -194,13 +194,15 @@ func msgType0x210Sub27Decoder(c *QQClient, protobuf []byte) error {
 				if info.Field.Unwrap() == 1 {
 					if g := c.FindGroup(int64(m.ModGroupProfile.GroupCode.Unwrap())); g != nil {
 						old := g.Name
-						g.Name = string(info.Value)
-						c.GroupNameUpdatedEvent.dispatch(c, &GroupNameUpdatedEvent{
-							Group:       g,
-							OldName:     old,
-							NewName:     g.Name,
-							OperatorUin: int64(m.ModGroupProfile.CmdUin.Unwrap()),
-						})
+						g.Name = c.resolveGroupName(g.Code, old, string(info.Value))
+						if g.Name != old {
+							c.GroupNameUpdatedEvent.dispatch(c, &GroupNameUpdatedEvent{
+								Group:       g,
+								OldName:     old,
+								NewName:     g.Name,
+								OperatorUin: int64(m.ModGroupProfile.CmdUin.Unwrap()),
+							})
+						}
 					}
 				}
 			}

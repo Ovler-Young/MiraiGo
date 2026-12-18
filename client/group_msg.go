@@ -345,8 +345,13 @@ func (c *QQClient) parseGroupMessage(m *msg.Message) *message.GroupMessage {
 			c.error("failed to sync group %v : %+v", m.Head.GroupInfo.GroupCode.Unwrap(), err)
 			return nil
 		}
-		group = info
-		c.GroupList = append(c.GroupList, info)
+		info.Name = c.resolveGroupName(info.Code, "", info.Name)
+		if g := c.FindGroup(info.Code); g != nil {
+			group = g
+		} else {
+			group = info
+			c.GroupList = append(c.GroupList, info)
+		}
 	}
 	if len(group.Members) == 0 {
 		mem, err := c.GetGroupMembers(group)
