@@ -254,9 +254,11 @@ func troopSystemMessageDecoder(c *QQClient, pMsg *msg.Message, info network.Requ
 	}
 	reader := binary.NewReader(pMsg.Body.MsgContent)
 	groupCode := uint32(reader.ReadInt32())
-	if info := c.FindGroup(int64(groupCode)); info != nil && pMsg.Head.GroupName.Unwrap() != "" && info.Name != pMsg.Head.GroupName.Unwrap() {
-		c.debug("group %v name updated. %v -> %v", groupCode, info.Name, pMsg.Head.GroupName.Unwrap())
-		info.Name = pMsg.Head.GroupName.Unwrap()
+	if info := c.FindGroup(int64(groupCode)); info != nil {
+		if name := c.resolveGroupName(info.Code, info.Name, pMsg.Head.GroupName.Unwrap()); name != info.Name {
+			c.debug("group %v name updated. %v -> %v", groupCode, info.Name, name)
+			info.Name = name
+		}
 	}
 }
 

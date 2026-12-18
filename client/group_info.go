@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/pkg/errors"
 
@@ -94,6 +95,7 @@ func (c *QQClient) buildGroupInfoRequestPacket(groupCode int64) (uint16, []byte)
 					GroupLevel:           proto.Uint32(0),
 					GroupFace:            proto.Uint32(0),
 					GroupName:            EmptyBytes,
+					LongGroupName:        EmptyBytes,
 					GroupMemo:            EmptyBytes,
 					GroupFingerMemo:      EmptyBytes,
 					GroupLastMsgTime:     proto.Uint32(0),
@@ -232,10 +234,14 @@ func decodeGroupInfoResponse(c *QQClient, pkt *network.Packet) (any, error) {
 	if info.GroupInfo == nil {
 		return nil, errors.New("group info not found")
 	}
+	name := info.GroupInfo.LongGroupName
+	if len(name) == 0 {
+		name = info.GroupInfo.GroupName
+	}
 	return &GroupInfo{
 		Uin:             int64(info.GroupInfo.GroupUin.Unwrap()),
 		Code:            int64(info.GroupCode.Unwrap()),
-		Name:            string(info.GroupInfo.GroupName),
+		Name:            string(name),
 		GroupCreateTime: info.GroupInfo.GroupCreateTime.Unwrap(),
 		GroupLevel:      info.GroupInfo.GroupLevel.Unwrap(),
 		OwnerUin:        int64(info.GroupInfo.GroupOwner.Unwrap()),
@@ -245,6 +251,41 @@ func decodeGroupInfoResponse(c *QQClient, pkt *network.Packet) (any, error) {
 		LastMsgSeq:      int64(info.GroupInfo.GroupCurMsgSeq.Unwrap()),
 		client:          c,
 	}, nil
+}
+
+// groupNameMayBeCut reports whether name may be a group name the server cut to 30 bytes.
+// Such names end at 28 to 30 bytes, or in a broken character.
+func groupNameMayBeCut(name string) bool {
+	return len(name) >= 28 && len(name) <= 30 || !utf8.ValidString(name) || strings.HasSuffix(name, string(utf8.RuneError))
+}
+
+// resolveGroupName returns the name to keep for a group whose cached name is cached
+// ("" if not cached yet) when the server reports name, which may be cut to 30 bytes.
+// A cut copy of the cached name is ignored; another possibly cut name is replaced by
+// the name from a fresh group list.
+func (c *QQClient) resolveGroupName(code int64, cached, name string) string {
+	if name == "" || name == cached {
+		return cached
+	}
+	if !groupNameMayBeCut(name) {
+		return name
+	}
+	if strings.HasPrefix(cached, name) {
+		return cached
+	}
+	c.groupNameLock.Lock()
+	defer c.groupNameLock.Unlock()
+	rsp, err := c.sendAndWait(c.buildGroupListRequestPacket(EmptyBytes))
+	if err != nil {
+		c.warning("failed to get full name of group %v: %v", code, err)
+		return name
+	}
+	for _, g := range rsp.([]*GroupInfo) {
+		if g.Code == code && g.Name != "" {
+			return g.Name
+		}
+	}
+	return name
 }
 
 func (c *QQClient) uploadGroupHeadPortrait(groupCode int64, img []byte) error {
