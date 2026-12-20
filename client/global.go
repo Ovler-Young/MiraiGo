@@ -367,6 +367,7 @@ func (c *QQClient) packOIDBPackageProto(cmd, serviceType int32, msg proto.Messag
 func unpackOIDBPackage(payload []byte, rsp proto.Message) error {
 	pkg := getOidbSSOPackage()
 	defer oidbSSOPool.Put(pkg)
+	*pkg = oidb.OIDBSSOPkg{}
 	if err := proto.Unmarshal(payload, pkg); err != nil {
 		return errors.Wrap(err, "failed to unmarshal protobuf message")
 	}
