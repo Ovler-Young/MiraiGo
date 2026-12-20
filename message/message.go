@@ -698,6 +698,11 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 				attr := new(msg.ResvAttr)
 				if proto.Unmarshal(elem.CustomFace.PbReserve, attr) == nil {
 					bizType = ImageBizType(attr.ImageBizType.Unwrap())
+					// Stickers sent from newer QQ clients leave the biz type at 0
+					// and only carry the sticker summary.
+					if bizType == UnknownBizType && attr.TextSummary.Unwrap() == "[动画表情]" {
+						bizType = CustomFaceImage
+					}
 				}
 			}
 			if newImg {

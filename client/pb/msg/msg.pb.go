@@ -806,6 +806,7 @@ type SubMsgType0X4Body struct {
 type ResvAttr struct {
 	ImageBizType proto.Option[uint32] `protobuf:"varint,1,opt"`
 	ImageShow    *AnimationImageShow  `protobuf:"bytes,7,opt"`
+	TextSummary  proto.Option[string] `protobuf:"bytes,9,opt"`
 	_            [0]func()
 }
 
