@@ -900,6 +900,8 @@ message PbMultiMediaElement {
 
   message Elem2 {
     message Data {
+      optional uint32 BizType = 1;
+      optional string TextSummary = 2;
       message Friend {
         optional string RKey = 30;
       }

@@ -911,7 +911,9 @@ type PbMultiMediaElement struct {
 
 	Elem2 *struct {
 		Data *struct {
-			Friend *struct {
+			BizType     proto.Option[uint32] `protobuf:"varint,1,opt"`
+			TextSummary proto.Option[string] `protobuf:"bytes,2,opt"`
+			Friend      *struct {
 				RKey proto.Option[string] `protobuf:"bytes,30,opt"`
 			} `protobuf:"bytes,11,opt"`
 			Group *struct {

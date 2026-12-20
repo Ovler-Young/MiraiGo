@@ -1,0 +1,102 @@
+package message
+
+import (
+	"testing"
+
+	"github.com/Ovler-Young/MiraiGo/client/pb/msg"
+	"github.com/Ovler-Young/MiraiGo/internal/proto"
+)
+
+// pbBytes encodes a length-delimited field; all payloads here are shorter than 128 bytes.
+func pbBytes(num byte, payload ...byte) []byte {
+	return append([]byte{num<<3 | 2, byte(len(payload))}, payload...)
+}
+
+func pbCat(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+// ntImageElem builds a servtype-48 common element; a negative bizType leaves the field out,
+// side is 11 for a private chat image and 12 for a group image.
+func ntImageElem(side byte, bizType int) *msg.Elem {
+	metaData := pbCat([]byte{1 << 3, 100}, pbBytes(2, 0xAA)) // FileLen, PicMd5
+	meta := pbCat(pbBytes(1, metaData...), pbBytes(2, 'a'))
+	imgData := pbCat(pbBytes(2, 'f'), pbBytes(3, 'd')) // ImgURL, Domain
+	elem1 := pbBytes(1, pbCat(pbBytes(1, meta...), pbBytes(2, imgData...))...)
+
+	data := pbBytes(side, pbBytes(30, 'k')...) // friend/group { RKey }
+	if bizType >= 0 {
+		data = pbCat([]byte{1 << 3, byte(bizType)}, data)
+	}
+	elem2 := pbBytes(2, pbBytes(1, data...)...)
+	return &msg.Elem{CommonElem: &msg.CommonElem{
+		ServiceType: proto.Some[int32](48),
+		PbElem:      pbCat(elem1, elem2),
+	}}
+}
+
+func customFaceElem(t *testing.T, bizType uint32) *msg.Elem {
+	t.Helper()
+	cf := &msg.CustomFace{Md5: []byte{0xAA}}
+	if bizType != 0 {
+		b, err := proto.Marshal(&msg.ResvAttr{ImageBizType: proto.Some(bizType)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cf.PbReserve = b
+	}
+	return &msg.Elem{CustomFace: cf}
+}
+
+func TestParseMessageElemsNTImageBizType(t *testing.T) {
+	tests := []struct {
+		name string
+		side byte
+		nt   int
+		cf   int // -1: no trailing CustomFace
+		want ImageBizType
+	}{
+		{"group sticker", 12, 1, 0, CustomFaceImage},
+		{"group photo", 12, 0, 0, UnknownBizType},
+		{"group field absent", 12, -1, -1, UnknownBizType},
+		{"group sticker, no CustomFace", 12, 1, -1, CustomFaceImage},
+		{"CustomFace supplies the mark", 12, 0, 7, StickerImage},
+		{"NT mark wins over CustomFace", 12, 1, 7, CustomFaceImage},
+		{"private sticker", 11, 1, -1, CustomFaceImage},
+		{"private photo", 11, 0, -1, UnknownBizType},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			elems := []*msg.Elem{ntImageElem(tt.side, tt.nt)}
+			if tt.cf >= 0 {
+				elems = append(elems, customFaceElem(t, uint32(tt.cf)))
+			}
+			res := ParseMessageElems(elems)
+			if len(res) != 1 {
+				t.Fatalf("got %d elements, want 1", len(res))
+			}
+			var got ImageBizType
+			switch e := res[0].(type) {
+			case *GroupImageElement:
+				got = e.ImageBizType
+				if tt.side != 12 {
+					t.Fatalf("got a group image for a private chat element")
+				}
+			case *FriendImageElement:
+				got = e.ImageBizType
+				if tt.side != 11 {
+					t.Fatalf("got a private image for a group element")
+				}
+			default:
+				t.Fatalf("unexpected element %T", res[0])
+			}
+			if got != tt.want {
+				t.Errorf("ImageBizType = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
