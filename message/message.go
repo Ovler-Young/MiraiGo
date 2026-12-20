@@ -634,6 +634,7 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 				img := &msg.PbMultiMediaElement{}
 				_ = proto.Unmarshal(elem.CommonElem.PbElem, img)
 				domain := img.Elem1.Data.Domain.Unwrap()
+				ntBizType := ImageBizType(img.Elem2.Data.BizType.Unwrap())
 
 				if img.Elem2.Data.Friend != nil {
 					rKeyRaw := img.Elem2.Data.Friend.RKey.Unwrap()
@@ -643,10 +644,11 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 					// Construct the URL with the correct path and appid for friend images (1406).
 					url := fmt.Sprintf("https://%s/download?appid=1406&fileid=%s&rkey=%s", domain, fileID, rKey)
 					res = append(res, &FriendImageElement{
-						ImageId: img.Elem1.Meta.FilePath.Unwrap(),
-						Size:    img.Elem1.Meta.Data.FileLen.Unwrap(),
-						Url:     url,
-						Md5:     img.Elem1.Meta.Data.PicMd5,
+						ImageId:      img.Elem1.Meta.FilePath.Unwrap(),
+						ImageBizType: ntBizType,
+						Size:         img.Elem1.Meta.Data.FileLen.Unwrap(),
+						Url:          url,
+						Md5:          img.Elem1.Meta.Data.PicMd5,
 					})
 					newImg = true
 				}
@@ -658,10 +660,11 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 					// Construct the URL with the correct path and appid for group images (1407).
 					url := fmt.Sprintf("https://%s/download?appid=1407&fileid=%s&rkey=%s", domain, fileID, rKey)
 					res = append(res, &GroupImageElement{
-						ImageId: img.Elem1.Meta.FilePath.Unwrap(),
-						Size:    img.Elem1.Meta.Data.FileLen.Unwrap(),
-						Url:     url,
-						Md5:     img.Elem1.Meta.Data.PicMd5,
+						ImageId:      img.Elem1.Meta.FilePath.Unwrap(),
+						ImageBizType: ntBizType,
+						Size:         img.Elem1.Meta.Data.FileLen.Unwrap(),
+						Url:          url,
+						Md5:          img.Elem1.Meta.Data.PicMd5,
 					})
 					newImg = true
 				}
@@ -697,7 +700,13 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 					bizType = ImageBizType(attr.ImageBizType.Unwrap())
 				}
 			}
-			if !newImg {
+			if newImg {
+				// The NT element before this CustomFace carries the same picture;
+				// take the mark from here when the NT field did not have one.
+				if last, ok := res[len(res)-1].(*GroupImageElement); ok && last.ImageBizType == UnknownBizType {
+					last.ImageBizType = bizType
+				}
+			} else {
 				res = append(res, &GroupImageElement{
 					FileId:       int64(elem.CustomFace.FileId.Unwrap()),
 					ImageId:      elem.CustomFace.FilePath.Unwrap(),

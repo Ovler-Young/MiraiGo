@@ -26,12 +26,13 @@ type GroupImageElement struct {
 }
 
 type FriendImageElement struct {
-	ImageId string
-	Md5     []byte
-	Size    int32
-	Width   int32
-	Height  int32
-	Url     string
+	ImageId      string
+	ImageBizType ImageBizType
+	Md5          []byte
+	Size         int32
+	Width        int32
+	Height       int32
+	Url          string
 
 	Flash bool
 }
