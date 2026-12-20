@@ -71,6 +71,7 @@ type QQClient struct {
 	qwebSeq        atomic.Int64
 	sig            *auth.SigInfo
 	highwaySession *highway.Session
+	ntRKeys        ntRKeyCache
 	// pwdFlag        bool
 	// timeDiff       int64
 
