@@ -100,3 +100,31 @@ func TestParseMessageElemsNTImageBizType(t *testing.T) {
 		})
 	}
 }
+
+func TestParseMessageElemsCustomFaceSummary(t *testing.T) {
+	tests := []struct {
+		name    string
+		bizType byte
+		summary string
+		want    ImageBizType
+	}{
+		{"sticker summary", 0, "[动画表情]", CustomFaceImage},
+		{"photo", 0, "", UnknownBizType},
+		{"biz type kept", 7, "[动画表情]", StickerImage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// field layout as sent by current QQ clients: biz type, summary, a nested block and the rkey
+			resv := pbCat([]byte{1 << 3, tt.bizType}, pbBytes(9, []byte(tt.summary)...),
+				[]byte{0xAA, 0x01, 2, 1 << 3, 0}, // field 21 {1: 0}
+				[]byte{0xF2, 0x01, 2, '&', 'r'})  // field 30, the rkey
+			res := ParseMessageElems([]*msg.Elem{{CustomFace: &msg.CustomFace{Md5: []byte{0xAA}, PbReserve: resv}}})
+			if len(res) != 1 {
+				t.Fatalf("got %d elements, want 1", len(res))
+			}
+			if got := res[0].(*GroupImageElement).ImageBizType; got != tt.want {
+				t.Errorf("ImageBizType = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
