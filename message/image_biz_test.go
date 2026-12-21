@@ -128,3 +128,40 @@ func TestParseMessageElemsCustomFaceSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestParseMessageElemsPathlessOrigUrl(t *testing.T) {
+	// some stored or re-delivered messages carry only the rkey query as OrigUrl
+	const pathless = "&rkey=k&spec=0"
+	tests := []struct {
+		name string
+		elem *msg.Elem
+		want string
+	}{
+		{"group, pathless", &msg.Elem{CustomFace: &msg.CustomFace{Md5: []byte{0xAA}, OrigUrl: proto.Some(pathless)}},
+			"https://gchat.qpic.cn/gchatpic_new/0/0-0-AA/0?term=2"},
+		{"group, with path", &msg.Elem{CustomFace: &msg.CustomFace{Md5: []byte{0xAA}, OrigUrl: proto.Some("/gchatpic_new/1/2/0?term=2")}},
+			"https://gchat.qpic.cn/gchatpic_new/1/2/0?term=2"},
+		{"private, pathless", &msg.Elem{NotOnlineImage: &msg.NotOnlineImage{ResId: proto.Some("/r"), OrigUrl: proto.Some(pathless)}},
+			"https://multimedia.nt.qq.com.cn/offpic_new/0/r/0?term=3"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := ParseMessageElems([]*msg.Elem{tt.elem})
+			if len(res) != 1 {
+				t.Fatalf("got %d elements, want 1", len(res))
+			}
+			var got string
+			switch e := res[0].(type) {
+			case *GroupImageElement:
+				got = e.Url
+			case *FriendImageElement:
+				got = e.Url
+			default:
+				t.Fatalf("unexpected element %T", res[0])
+			}
+			if got != tt.want {
+				t.Errorf("Url = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
