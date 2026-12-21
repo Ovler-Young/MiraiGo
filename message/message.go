@@ -553,7 +553,7 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 				rkey := img.PbReserve.Url.Unwrap()
 				fileID := img.DownloadPath.Unwrap()
 				url = fmt.Sprintf("https://multimedia.nt.qq.com.cn/download?appid=1406&fileid=%s%s", fileID, rkey)
-			case img.OrigUrl.Unwrap() != "":
+			case strings.HasPrefix(img.OrigUrl.Unwrap(), "/"):
 				url = "https://multimedia.nt.qq.com.cn" + img.OrigUrl.Unwrap()
 			default:
 				url = "https://multimedia.nt.qq.com.cn/offpic_new/0"
@@ -676,7 +676,7 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 			}
 
 			var url string
-			if elem.CustomFace.OrigUrl.Unwrap() == "" {
+			if !strings.HasPrefix(elem.CustomFace.OrigUrl.Unwrap(), "/") {
 				url = fmt.Sprintf("https://gchat.qpic.cn/gchatpic_new/0/0-0-%X/0?term=2", elem.CustomFace.Md5)
 			} else {
 				url = "https://gchat.qpic.cn" + elem.CustomFace.OrigUrl.Unwrap()
