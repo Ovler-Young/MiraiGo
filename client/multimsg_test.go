@@ -34,11 +34,15 @@ import (
 
 type warningLogger struct {
 	Logger
-	warnings []string
+	warnings, debugs []string
 }
 
 func (l *warningLogger) Warning(format string, args ...any) {
 	l.warnings = append(l.warnings, fmt.Sprintf(format, args...))
+}
+
+func (l *warningLogger) Debug(format string, args ...any) {
+	l.debugs = append(l.debugs, fmt.Sprintf(format, args...))
 }
 
 // answerApplyDown connects c to a chat server that answers every packet with rsp, and counts the packets.
@@ -74,31 +78,39 @@ func TestDownloadForwardMessage(t *testing.T) {
 	defer func() { forwardDownloadLimit = limit }()
 
 	key := []byte("0123456789abcdef")
-	transmit, err := proto.Marshal(&msg.PbMultiMsgTransmit{PbItemList: []*msg.PbMultiMsgItem{{FileName: proto.String("MultiMsg")}}})
-	require.NoError(t, err)
-	long, err := proto.Marshal(&longmsg.LongRspBody{MsgDownRsp: []*longmsg.LongMsgDownRsp{{MsgContent: binary.GZipCompress(transmit)}}})
-	require.NoError(t, err)
-	encrypted := binary.NewTeaCipher(key).Encrypt(long)
-	body := binary.NewWriterF(func(w *binary.Writer) {
-		w.WriteByte(40)
-		w.WriteUInt32(0)
-		w.WriteUInt32(uint32(len(encrypted)))
-		w.Write(encrypted)
-	})
+	encode := func(items ...*msg.PbMultiMsgItem) []byte {
+		transmit, err := proto.Marshal(&msg.PbMultiMsgTransmit{PbItemList: items})
+		require.NoError(t, err)
+		long, err := proto.Marshal(&longmsg.LongRspBody{MsgDownRsp: []*longmsg.LongMsgDownRsp{{MsgContent: binary.GZipCompress(transmit)}}})
+		require.NoError(t, err)
+		encrypted := binary.NewTeaCipher(key).Encrypt(long)
+		return binary.NewWriterF(func(w *binary.Writer) {
+			w.WriteByte(40)
+			w.WriteUInt32(0)
+			w.WriteUInt32(uint32(len(encrypted)))
+			w.Write(encrypted)
+		})
+	}
 
 	for _, tc := range []struct {
 		name     string
 		answers  map[int32]time.Duration // delay of each try that is answered; the others hang
 		notFound bool
+		noItems  bool
 		tries    int32
-		warning  string // empty: the message arrives
+		warning  string // empty: the message arrives, unless noItems
 	}{
 		{name: "first try hangs", answers: map[int32]time.Duration{2: 0}, tries: 2},
 		{name: "first try is slow", answers: map[int32]time.Duration{1: time.Second}, tries: 3},
 		{name: "all tries hang", tries: 3, warning: "deadline exceeded"},
 		{name: "unknown to QQ", notFound: true, tries: 0, warning: "message not found"},
+		{name: "answer without items", answers: map[int32]time.Duration{1: 0}, noItems: true, tries: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			body := encode(&msg.PbMultiMsgItem{FileName: proto.String("MultiMsg")})
+			if tc.noItems {
+				body = encode()
+			}
 			var tries atomic.Int32
 			stop := make(chan struct{})
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -135,6 +147,12 @@ func TestDownloadForwardMessage(t *testing.T) {
 			assert.Less(t, time.Since(start), forwardDownloadLimit+500*time.Millisecond)
 			assert.Equal(t, tc.tries, tries.Load())
 			assert.EqualValues(t, 1, packets.Load())
+			if tc.noItems {
+				assert.Nil(t, m)
+				assert.Empty(t, logger.warnings)
+				assert.Len(t, logger.debugs, 1)
+				return
+			}
 			if tc.warning == "" {
 				require.NotNil(t, m)
 				assert.Equal(t, "MultiMsg", m.Items[0].FileName.Unwrap())
@@ -148,7 +166,7 @@ func TestDownloadForwardMessage(t *testing.T) {
 	}
 
 	// the decoder no longer runs under the recover of the packet loop
-	_, err = decodeForward(nil, key)
+	_, err := decodeForward(nil, key)
 	assert.ErrorContains(t, err, "malformed body")
 }
 
