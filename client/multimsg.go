@@ -388,11 +388,12 @@ func (c *QQClient) fetchForward(resID string) (*msg.PbMultiMsgTransmit, error) {
 
 func (c *QQClient) DownloadForwardMessage(resId string) *message.ForwardElement {
 	multiMsg, err := c.fetchForward(resId)
-	if err == nil && multiMsg.PbItemList == nil {
-		err = errors.New("no items")
-	}
 	if err != nil {
 		c.warning("get forward message %v failed: %v", resId, err)
+		return nil
+	}
+	if multiMsg.PbItemList == nil { // the usual answer for the long text id that many ordinary messages carry
+		c.debug("forward message %v has no items", resId)
 		return nil
 	}
 	var pv bytes.Buffer
