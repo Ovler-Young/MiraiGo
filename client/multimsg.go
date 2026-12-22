@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"math"
@@ -134,13 +136,94 @@ const forwardDownloadTries = 3
 // decoder of group history runs under that limit and downloads long text messages through here.
 var forwardDownloadLimit = 30 * time.Second
 
-// forwardClient opens a new connection for every request: a shared one can be dead for minutes and stall every download.
-// The transport does not stop a dial when its request is cancelled, so the dial needs its own timeouts.
-var forwardClient = &http.Client{Transport: &http.Transport{
-	DisableKeepAlives:   true,
-	DialContext:         (&net.Dialer{Timeout: forwardDownloadLimit}).DialContext,
-	TLSHandshakeTimeout: forwardDownloadLimit,
-}}
+// forwardResolvers returns the system's resolver and a public one in China: outside China, the system may only be told
+// addresses that are slow from there. The public one is asked over TCP, because over UDP a fifth of its answers got lost.
+// Every connection gets new resolvers, because callers of the same one share a running lookup, even a dead one.
+var forwardResolvers = func() (system, public *net.Resolver) {
+	return new(net.Resolver), tcpResolver("114.114.114.114:53")
+}
+
+var forwardRoots *x509.CertPool // nil: the system's certificates
+
+func tcpResolver(server string) *net.Resolver {
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, "tcp", server)
+		if err == nil {
+			go func() { // a cancelled lookup would otherwise wait for its answer until it times out
+				<-ctx.Done()
+				_ = conn.Close()
+			}()
+		}
+		return conn, err
+	}}
+}
+
+// dialForwardTLS looks the host up at both resolvers and starts a TLS connection to every address as soon as it is known.
+// It returns the first connection that completes a verified handshake. The other ones are closed.
+func dialForwardTLS(ctx context.Context, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		ips  []net.IP
+		conn net.Conn
+		err  error
+	}
+	results := make(chan result)
+	running := 0
+	start := func(f func() result) {
+		running++
+		go func() {
+			r := f()
+			select {
+			case results <- r:
+			case <-ctx.Done():
+				if r.conn != nil {
+					_ = r.conn.Close()
+				}
+			}
+		}()
+	}
+	system, public := forwardResolvers()
+	start(func() result {
+		ips, err := system.LookupIP(ctx, "ip", host)
+		return result{ips: ips, err: err}
+	})
+	start(func() result {
+		ips, err := public.LookupIP(ctx, "ip4", host+".") // the dot keeps local search domains out of the query
+		return result{ips: ips, err: err}
+	})
+	dialer := &tls.Dialer{Config: &tls.Config{ServerName: host, RootCAs: forwardRoots}}
+	dialed := make(map[string]bool)
+	for ; running > 0; running-- {
+		select {
+		case r := <-results:
+			if r.conn != nil {
+				return r.conn, nil
+			}
+			if r.err != nil {
+				err = r.err
+			}
+			for _, ip := range r.ips {
+				server := net.JoinHostPort(ip.String(), port)
+				if dialed[server] {
+					continue
+				}
+				dialed[server] = true
+				start(func() result {
+					conn, err := dialer.DialContext(ctx, "tcp", server)
+					return result{conn: conn, err: err}
+				})
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, err
+}
 
 func getForward(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -149,7 +232,18 @@ func getForward(ctx context.Context, url string) ([]byte, error) {
 	}
 	req.Header["User-Agent"] = []string{"QQ/8.2.0.1296 CFNetwork/1126"}
 	req.Header["Net-Type"] = []string{"Wifi"}
-	resp, err := forwardClient.Do(req)
+	// Every request opens a new connection: a shared one can be dead for minutes and stall every download. It is dialed with
+	// the ctx of the request, because the transport itself does not stop a dial when its request is cancelled.
+	client := &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, network, addr)
+		},
+		DialTLSContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			return dialForwardTLS(ctx, addr)
+		},
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.Unwrap(err) // without the url, which holds a download key
 	}
