@@ -2,10 +2,16 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"crypto/md5"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
+	"io"
 	"math"
 	"math/rand"
+	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -90,6 +96,12 @@ func (c *QQClient) buildMultiApplyDownPacket(resID string) (uint16, []byte) {
 	return c.uniPacket("MultiMsg.ApplyDown", payload)
 }
 
+// forwardSource is where a forwarded message can be downloaded, and the key to decrypt it.
+type forwardSource struct {
+	url string
+	key []byte
+}
+
 // MultiMsg.ApplyDown
 func decodeMultiApplyDownResponse(_ *QQClient, pkt *network.Packet) (any, error) {
 	body := multimsg.MultiRspBody{}
@@ -115,14 +127,175 @@ func decodeMultiApplyDownResponse(_ *QQClient, pkt *network.Packet) (any, error)
 		}
 		prefix = fmt.Sprintf("http://%s:%d", binary.UInt32ToIPV4Address(uint32(rsp.Uint32DownIp[0])), ma.Uint32DownPort[0])
 	}
-	b, err := utils.HttpGetBytes(fmt.Sprintf("%s%s", prefix, string(rsp.ThumbDownPara)), "")
+	return &forwardSource{url: prefix + string(rsp.ThumbDownPara), key: rsp.MsgKey}, nil
+}
+
+const forwardDownloadTries = 3
+
+// forwardDownloadLimit bounds all tries of one download together. It stays within the 30 s of sendAndWait, because the
+// decoder of group history runs under that limit and downloads long text messages through here.
+var forwardDownloadLimit = 30 * time.Second
+
+// forwardResolvers returns the system's resolver and a public one in China: outside China, the system may only be told
+// addresses that are slow from there. The public one is asked over TCP, because over UDP a fifth of its answers got lost.
+// Every connection gets new resolvers, because callers of the same one share a running lookup, even a dead one.
+var forwardResolvers = func() (system, public *net.Resolver) {
+	return new(net.Resolver), tcpResolver("114.114.114.114:53")
+}
+
+var forwardRoots *x509.CertPool // nil: the system's certificates
+
+func tcpResolver(server string) *net.Resolver {
+	return &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		conn, err := new(net.Dialer).DialContext(ctx, "tcp", server)
+		if err == nil {
+			go func() { // a cancelled lookup would otherwise wait for its answer until it times out
+				<-ctx.Done()
+				_ = conn.Close()
+			}()
+		}
+		return conn, err
+	}}
+}
+
+// dialForwardTLS looks the host up at both resolvers and starts a TLS connection to every address as soon as it is known.
+// It returns the first connection that completes a verified handshake. The other ones are closed.
+func dialForwardTLS(ctx context.Context, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to download by multi apply down")
+		return nil, err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		ips  []net.IP
+		conn net.Conn
+		err  error
+	}
+	results := make(chan result)
+	running := 0
+	start := func(f func() result) {
+		running++
+		go func() {
+			r := f()
+			select {
+			case results <- r:
+			case <-ctx.Done():
+				if r.conn != nil {
+					_ = r.conn.Close()
+				}
+			}
+		}()
+	}
+	system, public := forwardResolvers()
+	start(func() result {
+		ips, err := system.LookupIP(ctx, "ip", host)
+		return result{ips: ips, err: err}
+	})
+	start(func() result {
+		ips, err := public.LookupIP(ctx, "ip4", host+".") // the dot keeps local search domains out of the query
+		return result{ips: ips, err: err}
+	})
+	dialer := &tls.Dialer{Config: &tls.Config{ServerName: host, RootCAs: forwardRoots}}
+	dialed := make(map[string]bool)
+	for ; running > 0; running-- {
+		select {
+		case r := <-results:
+			if r.conn != nil {
+				return r.conn, nil
+			}
+			if r.err != nil {
+				err = r.err
+			}
+			for _, ip := range r.ips {
+				server := net.JoinHostPort(ip.String(), port)
+				if dialed[server] {
+					continue
+				}
+				dialed[server] = true
+				start(func() result {
+					conn, err := dialer.DialContext(ctx, "tcp", server)
+					return result{conn: conn, err: err}
+				})
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return nil, err
+}
+
+func getForward(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header["User-Agent"] = []string{"QQ/8.2.0.1296 CFNetwork/1126"}
+	req.Header["Net-Type"] = []string{"Wifi"}
+	// Every request opens a new connection: a shared one can be dead for minutes and stall every download. It is dialed with
+	// the ctx of the request, because the transport itself does not stop a dial when its request is cancelled.
+	client := &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, network, addr)
+		},
+		DialTLSContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			return dialForwardTLS(ctx, addr)
+		},
+	}}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.Unwrap(err) // without the url, which holds a download key
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.Errorf("unexpected status %s", resp.Status)
+	}
+	return io.ReadAll(resp.Body)
+}
+
+// downloadForward starts another try when one fails or has not finished after a third of the limit, and returns the
+// first body that arrives. Unfinished tries go on: on a bad path a good answer can take almost the whole limit.
+func downloadForward(url string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), forwardDownloadLimit)
+	defer cancel()
+	type result struct {
+		body []byte
+		err  error
+	}
+	results := make(chan result, forwardDownloadTries)
+	var err error
+	for started, failed := 0, 0; failed < forwardDownloadTries; {
+		if started < forwardDownloadTries {
+			started++
+			go func() {
+				body, err := getForward(ctx, url)
+				results <- result{body, err}
+			}()
+		}
+		select {
+		case r := <-results:
+			if r.err == nil {
+				return r.body, nil
+			}
+			failed++
+			err = r.err
+		case <-time.After(forwardDownloadLimit / forwardDownloadTries):
+		}
+	}
+	return nil, err
+}
+
+func decodeForward(b, key []byte) (_ *msg.PbMultiMsgTransmit, err error) {
+	defer func() {
+		if r := recover(); r != nil { // binary.Reader panics on truncated data
+			err = errors.Errorf("malformed body: %v", r)
+		}
+	}()
 	if b[0] != 40 {
 		return nil, errors.New("unexpected body data")
 	}
-	tea := binary.NewTeaCipher(body.MultimsgApplydownRsp[0].MsgKey)
+	tea := binary.NewTeaCipher(key)
 	r := binary.NewReader(b[1:])
 	i1 := r.ReadInt32()
 	i2 := r.ReadInt32()
@@ -200,13 +373,26 @@ func (c *QQClient) GetForwardMessage(resID string) *message.ForwardMessage {
 	return linker.link("MultiMsg")
 }
 
-func (c *QQClient) DownloadForwardMessage(resId string) *message.ForwardElement {
-	i, err := c.sendAndWait(c.buildMultiApplyDownPacket(resId))
+func (c *QQClient) fetchForward(resID string) (*msg.PbMultiMsgTransmit, error) {
+	i, err := c.sendAndWait(c.buildMultiApplyDownPacket(resID))
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	multiMsg := i.(*msg.PbMultiMsgTransmit)
-	if multiMsg.PbItemList == nil {
+	src := i.(*forwardSource)
+	b, err := downloadForward(src.url)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to download")
+	}
+	return decodeForward(b, src.key)
+}
+
+func (c *QQClient) DownloadForwardMessage(resId string) *message.ForwardElement {
+	multiMsg, err := c.fetchForward(resId)
+	if err == nil && multiMsg.PbItemList == nil {
+		err = errors.New("no items")
+	}
+	if err != nil {
+		c.warning("get forward message %v failed: %v", resId, err)
 		return nil
 	}
 	var pv bytes.Buffer
