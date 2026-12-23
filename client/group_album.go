@@ -90,18 +90,25 @@ func (c *QQClient) restOfGroupAlbumUpload(ctx context.Context, groupCode int64, 
 			break
 		}
 		photos := answer.Get("data.photolist").Array()
-		for len(photos) > 0 && photos[0].Get("lloc").String() != lastID {
-			photos = photos[1:]
+		at := 0
+		for at < len(photos) && photos[at].Get("lloc").String() != lastID {
+			at++
 		}
+		before, photos := photos[:at], photos[at:]
 		if len(photos) < 2 { // 不含 lastID, 或相册到此为止
 			complete = len(photos) == 1 && len(found) == missing
 			break
 		}
 		if lists == 0 {
 			last = photos[0]
+			for _, pic := range before { // 同一秒的图片在页面和列表中的顺序可能不同
+				if pic.Get("uUploadTime").Int() == last.Get("uUploadTime").Int() && !listed[pic.Get("lloc").String()] {
+					later = append(later, pic)
+				}
+			}
 		}
 		for _, pic := range photos[1:] {
-			if !listed[pic.Get("lloc").String()] { // 同一秒的图片在页面和列表中的顺序可能不同
+			if !listed[pic.Get("lloc").String()] {
 				later = append(later, pic)
 			}
 		}
