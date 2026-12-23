@@ -31,12 +31,12 @@ func (l *albumLog) Warning(format string, args ...any) {
 }
 
 // readAlbumUpload lets answer play the web server and returns the requests that reached it.
-func readAlbumUpload(t *testing.T, answer roundTrip) (items []*GroupAlbumItem, sent []*http.Request, err error) {
-	items, sent, _, err = readAlbumUploadLogged(t, answer)
-	return items, sent, err
+func readAlbumUpload(t *testing.T, answer roundTrip) (upload *GroupAlbumUpload, sent []*http.Request, err error) {
+	upload, sent, _, err = readAlbumUploadLogged(t, answer)
+	return upload, sent, err
 }
 
-func readAlbumUploadLogged(t *testing.T, answer roundTrip) (items []*GroupAlbumItem, sent []*http.Request, warnings []string, err error) {
+func readAlbumUploadLogged(t *testing.T, answer roundTrip) (upload *GroupAlbumUpload, sent []*http.Request, warnings []string, err error) {
 	transport := utils.Client.Transport
 	defer func() { utils.Client.Transport = transport }()
 	utils.Client.Transport = roundTrip(func(req *http.Request) (*http.Response, error) {
@@ -45,9 +45,9 @@ func readAlbumUploadLogged(t *testing.T, answer roundTrip) (items []*GroupAlbumI
 	})
 	log := &albumLog{}
 	c := &QQClient{Uin: 10000, logger: log, sig: &auth.SigInfo{SKey: []byte("SECRET1"), PsKeyMap: map[string][]byte{"qzone.qq.com": []byte("SECRET2")}}}
-	items, err = c.GetGroupAlbumUpload(123456, "V0album", "2147483669")
+	upload, err = c.GetGroupAlbumUpload(123456, "V0album", "2147483669")
 	if err != nil {
-		assert.Empty(t, items)
+		assert.Nil(t, upload)
 		for _, private := range []string{"SECRET", "groupphoto", "V0album", "123456"} {
 			assert.NotContains(t, err.Error(), private)
 		}
@@ -57,7 +57,7 @@ func readAlbumUploadLogged(t *testing.T, answer roundTrip) (items []*GroupAlbumI
 			assert.NotContains(t, warning, private)
 		}
 	}
-	return items, sent, log.warnings, err
+	return upload, sent, log.warnings, err
 }
 
 func albumPage(data string) roundTrip {
@@ -75,21 +75,21 @@ func TestGetGroupAlbumUpload(t *testing.T) {
 		{"lloc":"video","videoflag":1,"photourl":{"1":{"url":"https://p/cover"}},"videodata":{"videourl":"https://v/1","videourls":{"3":{"url":"https://v/3"}}}},
 		{"lloc":"short","videoflag":1,"videodata":{"videourl":"https://v/1"}},
 		{"lloc":"encoding","videoflag":1,"photourl":{"1":{"url":"https://p/cover"}},"videodata":{"videostatus":1}}]`
-	want := `[
+	want := `{"count":6,"items":[
 		{"id":"original","type":"image","url":"https://p/0"},
 		{"id":"large","type":"image","url":"https://p/1"},
 		{"id":"small","type":"image","url":"http://p/11"},
 		{"id":"video","type":"video","url":"https://v/3"},
 		{"id":"short","type":"video","url":"https://v/1"},
-		{"id":"encoding","type":"video","url":""}]`
+		{"id":"encoding","type":"video","url":""}]}`
 	for name, detail := range map[string]string{
 		"list":   `[{},{},{},{},{"summary":"};</script>"},{"picdata":` + pictures + `}]`,
 		"object": `{"5":{"picdata":` + pictures + `}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			items, sent, err := readAlbumUpload(t, albumPage(`{"detail_data":{"singledetail":`+detail+`},"loginUin":10000}`))
+			upload, sent, err := readAlbumUpload(t, albumPage(`{"detail_data":{"singledetail":`+detail+`},"loginUin":10000}`))
 			require.NoError(t, err)
-			got, err := json.Marshal(items)
+			got, err := json.Marshal(upload)
 			require.NoError(t, err)
 			assert.JSONEq(t, want, string(got))
 
@@ -153,11 +153,16 @@ type albumURL struct {
 	URL string `json:"url"`
 }
 
-// albumUpload returns the n pictures of an upload finished at the given time. QQ dates them one second apart.
-func albumUpload(name string, uploader int64, key string, finished int64, n int) (pics []albumPic) {
+// albumUpload returns the n pictures of an upload finished at the given time. They are as many seconds apart as steps says,
+// which is repeated as often as needed, or one second.
+func albumUpload(name string, uploader int64, key string, finished int64, n int, steps ...int64) (pics []albumPic) {
+	if len(steps) == 0 {
+		steps = []int64{1}
+	}
 	for i := 0; i < n; i++ {
 		id := fmt.Sprintf("%s%d", name, i+1)
-		pics = append(pics, albumPic{id, uploader, key, finished - int64(i), map[string]albumURL{"1": {"https://p/" + id}}})
+		pics = append(pics, albumPic{id, uploader, key, finished, map[string]albumURL{"1": {"https://p/" + id}}})
+		finished -= steps[i%len(steps)]
 	}
 	return pics
 }
@@ -233,10 +238,16 @@ func TestGetGroupAlbumUploadBeyondThePage(t *testing.T) {
 		return join(album, a, b)
 	}
 	without := func(pics []albumPic, i int) []albumPic { return join(pics[:i], pics[i+1:]) }
+	swapped := func(pics []albumPic, i int) []albumPic { return join(pics[:i], pics[i+1:i+2], pics[i:i+1], pics[i+2:]) }
 
 	newer, older := albumUpload("newer", other, "n", 2000, 20), albumUpload("older", other, "o", 500, 20)
 	keyed, keyless := albumUpload("a", me, "a", 1000, 14), albumUpload("a", me, "", 1000, 14)
 	large := albumUpload("a", me, "a", 1000, 74)
+	pairs := albumUpload("a", me, "", 1000, 14, 0, 1)
+	paused := func(key string, longest int64) []albumPic {
+		return albumUpload("a", me, key, 1000, 14, 2, 3, 4, 2, 0, 3, 1, 4, 2, 3, longest, 4, 2)
+	}
+	hundred, half := albumUpload("a", me, "", 1000, 100), albumUpload("a", me, "", 1000, 49)
 	for name, test := range map[string]struct {
 		album, upload []albumPic
 		perList       int
@@ -247,28 +258,45 @@ func TestGetGroupAlbumUploadBeyondThePage(t *testing.T) {
 		"14 items without key":  {join(newer, keyless, older), keyless, 4, 14, 2},
 		"74 items":              {join(newer, large, older), large, 10, 74, 7},
 		"last of the album":     {join(newer, keyless), keyless, 5, 14, 2},
-		"more than the limit":   {join(newer, large, older), large, 5, 9 + 8*5, 8},
+		"more than the limit":   {join(newer, large, older), large, 5, 9, 8},
+		"limit before its end":  {join(newer, half, older), half, 5, 9, 8},
 		"no more than uploaded": {join(keyed, older), keyed, 50, 14, 1},
 
-		"next upload seconds later":                          {join(albumUpload("b", me, "b", 1015, 14), keyed, older), keyed, 50, 14, 1},
-		"next upload overlaps":                               {newestFirst(keyed, albumUpload("b", me, "b", 1005, 16)), keyed, 3, 14, 4},
-		"next upload overlaps, both without key":             {newestFirst(keyless, albumUpload("b", me, "", 1005, 16)), keyless, 3, 9, 1},
-		"next upload overlaps, one without key":              {newestFirst(keyless, albumUpload("b", me, "b", 1005, 20)), keyless, 50, 14, 1},
-		"next upload overlaps, same key":                     {newestFirst(keyed, albumUpload("b", me, "a", 1005, 16)), keyed, 50, 9, 1},
-		"upload before it overlaps, same key":                {newestFirst(keyed, albumUpload("b", me, "a", 990, 10)), keyed, 50, 9, 1},
-		"upload before it ends in its last second, same key": {newestFirst(keyed, albumUpload("b", me, "a", 987, 10)), keyed, 5, 9, 2},
-		"upload before it ends a second earlier":             {join(keyless, albumUpload("b", me, "", 986, 14)), keyless, 50, 14, 1},
-		"upload of another person overlaps":                  {newestFirst(keyless, albumUpload("b", other, "", 1005, 40)), keyless, 50, 14, 1},
+		"equal seconds":                                  {join(newer, pairs, older), pairs, 4, 14, 2},
+		"equal seconds in another order":                 {join(newer, swapped(pairs, 7), older), pairs, 50, 14, 1},
+		"equal seconds, tenth before ninth":              {join(newer, swapped(pairs, 8), older), pairs, 50, 14, 1},
+		"tenth before ninth, one picture 3 seconds away": {join(newer, swapped(pairs, 8), albumUpload("b", me, "", 991, 1), older), pairs, 50, 9, 1},
+		"pauses":              {join(newer, paused("", 10), older), paused("", 10), 50, 14, 1},
+		"long pause":          {join(newer, paused("", 11), older), paused("", 11), 50, 9, 1},
+		"long pause with key": {join(newer, paused("a", 11), older), paused("a", 11), 50, 14, 1},
+		"not newest first":    {join(newer, swapped(keyless, 10), older), keyless, 50, 9, 1},
+		"no time":             {join(keyless, albumUpload("b", other, "", 0, 1)), keyless, 50, 9, 1},
+
+		"upload after it":                                {join(albumUpload("b", me, "", 1015, 14), keyless, older), keyless, 50, 14, 1},
+		"upload after it overlaps, different keys":       {newestFirst(keyed, albumUpload("b", me, "b", 1005, 16)), keyed, 3, 14, 4},
+		"upload after it overlaps, no keys":              {newestFirst(keyless, albumUpload("b", me, "", 1005, 16)), keyless, 3, 9, 2},
+		"upload after it overlaps, other one has a key":  {newestFirst(keyless, albumUpload("b", me, "b", 1005, 20)), keyless, 50, 14, 2},
+		"upload after it overlaps, same key":             {newestFirst(keyed, albumUpload("b", me, "a", 1005, 16)), keyed, 50, 9, 1},
+		"upload before it overlaps, same key":            {newestFirst(keyed, albumUpload("b", me, "a", 990, 10)), keyed, 50, 9, 1},
+		"upload before it, 10 seconds away":              {join(keyless, albumUpload("b", me, "", 977, 14)), keyless, 50, 9, 1},
+		"upload before it, 11 seconds away":              {join(keyless, albumUpload("b", me, "", 976, 14)), keyless, 50, 14, 1},
+		"upload before it, 1 second away, different key": {join(keyed, albumUpload("b", me, "b", 986, 14)), keyed, 50, 14, 1},
+		"upload of another person overlaps":              {newestFirst(keyless, albumUpload("b", other, "", 1005, 40)), keyless, 50, 14, 1},
+		"as many items 25 seconds later":                 {newestFirst(hundred, albumUpload("b", me, "", 1025, 100)), hundred, 50, 9, 2},
+		"as many items 25 seconds earlier":               {newestFirst(hundred, albumUpload("b", me, "", 975, 100)), hundred, 50, 9, 2},
+		"small upload inside, no keys":                   {newestFirst(hundred, albumUpload("b", me, "", 948, 6)), hundred, 50, 9, 2},
+		"small upload inside, different key":             {newestFirst(large, albumUpload("b", me, "b", 948, 6)), large, 50, 74, 3},
 
 		"item deleted":             {join(newer, without(keyed, 11), older), without(keyed, 11), 50, 13, 1},
-		"item deleted without key": {join(newer, without(keyless, 11), older), without(keyless, 11), 50, 11, 1},
+		"item deleted without key": {join(newer, without(keyless, 11), older), without(keyless, 11), 50, 13, 1},
 		"listed item deleted":      {join(newer, without(keyless, 4), older), without(keyless, 4), 50, 13, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			items, sent, warnings, err := readAlbumUploadLogged(t, albumServer(test.album, test.upload, test.perList, nil))
+			upload, sent, warnings, err := readAlbumUploadLogged(t, albumServer(test.album, test.upload, test.perList, nil))
 			require.NoError(t, err)
+			assert.Equal(t, len(test.upload), upload.Count)
 			var ids []string
-			for _, item := range items {
+			for _, item := range upload.Items {
 				ids = append(ids, item.ID)
 				assert.Equal(t, "https://p/"+item.ID, item.URL)
 			}
@@ -302,37 +330,51 @@ func TestGetGroupAlbumUploadKeepsWhatIsKnown(t *testing.T) {
 		"page":          {albumAnswer("<!DOCTYPE html><title>nick</title>"), "malformed list"},
 		"cut off":       {albumAnswer(`{"ret":0,"data":{"photolist":[{"lloc":"a9"`), "malformed list"},
 		"no list":       {albumAnswer(`{"ret":0,"data":{"photos":[],"total":14}}`), `["photos","total"]`},
-		"null":          {albumAnswer(`null`), "found 0 of 5"},
+		"null":          {albumAnswer(`null`), "cannot tell the 5 further items"},
 		"text":          {albumAnswer(`{"ret":0,"data":{"photolist":"nick"}}`), `["photolist"]`},
-		"no pictures":   {albumAnswer(`{"ret":0,"data":{"photolist":[{"lloc":"a9"},null,7,"nick"]}}`), "found 0 of 5"},
-		"other picture": {albumAnswer(`{"ret":0,"data":{"photolist":` + albumJSON(upload[9:]) + `}}`), "found 0 of 5"},
-		"oldest first":  {albumAnswer(`{"ret":0,"data":{"photolist":` + albumJSON([]albumPic{upload[9], upload[8], upload[7]}) + `}}`), "found 0 of 5"},
+		"no pictures":   {albumAnswer(`{"ret":0,"data":{"photolist":[{"lloc":"a9"},null,7,"nick"]}}`), "cannot tell the 5 further items"},
+		"other picture": {albumAnswer(`{"ret":0,"data":{"photolist":` + albumJSON(upload[9:]) + `}}`), "cannot tell the 5 further items"},
 		"no connection": {func(*http.Request) (*http.Response, error) { return nil, errors.New("connection refused") }, "connection refused"},
 		"redirect": {func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://example.com/"}}, Body: http.NoBody}, nil
 		}, "status 302"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			items, sent, warnings, err := readAlbumUploadLogged(t, albumServer(nil, upload, 0, test.list))
+			known, sent, warnings, err := readAlbumUploadLogged(t, albumServer(nil, upload, 0, test.list))
 			require.NoError(t, err)
-			assert.Len(t, items, 9)
+			assert.Len(t, known.Items, 9)
+			assert.Equal(t, 14, known.Count)
 			assert.Len(t, sent, 2)
 			require.Len(t, warnings, 1)
 			assert.Contains(t, warnings[0], test.want)
 		})
 	}
 
-	t.Run("refused later", func(t *testing.T) {
-		lists := 0
-		items, _, warnings, err := readAlbumUploadLogged(t, albumServer(nil, upload, 0, func(req *http.Request) (*http.Response, error) {
-			if lists++; lists > 1 {
-				return albumAnswer(`{"ret":-3000}`)(req)
-			}
-			return albumAnswer(`{"ret":0,"data":{"photolist":` + albumJSON(upload[8:12]) + `}}`)(req)
-		}))
-		require.NoError(t, err)
-		assert.Len(t, items, 12)
-		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "found 3 of 5")
-	})
+	unnamed := append([]albumPic{upload[8], {Uploader: 111, Key: "a", Time: 991}}, upload[10:]...)
+	for name, test := range map[string]struct {
+		first  []albumPic
+		second string
+		want   string // in the warning
+	}{
+		"refused later":                  {upload[8:12], `{"ret":-3000}`, "code -3000"},
+		"refused at the end":             {upload[8:], `{"ret":-3000}`, "code -3000"},
+		"other pictures at the end":      {upload[8:], `{"ret":0,"data":{"photolist":` + albumJSON(upload[9:11]) + `}}`, "cannot tell the 5 further items"},
+		"one of the pictures without id": {unnamed, `{"ret":0,"data":{"photolist":` + albumJSON(upload[13:]) + `}}`, "picture without id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lists := 0
+			known, _, warnings, err := readAlbumUploadLogged(t, albumServer(nil, upload, 0, func(req *http.Request) (*http.Response, error) {
+				if lists++; lists > 1 {
+					return albumAnswer(test.second)(req)
+				}
+				return albumAnswer(`{"ret":0,"data":{"photolist":` + albumJSON(test.first) + `}}`)(req)
+			}))
+			require.NoError(t, err)
+			assert.Len(t, known.Items, 9)
+			assert.Equal(t, 14, known.Count)
+			assert.Equal(t, 2, lists)
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0], test.want)
+		})
+	}
 }

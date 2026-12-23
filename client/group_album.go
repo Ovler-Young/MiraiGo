@@ -24,15 +24,24 @@ type GroupAlbumItem struct {
 	URL  string `json:"url"`  // 可用的最大尺寸, QQ 未给出地址时为空
 }
 
+// GroupAlbumUpload 群相册的一次上传
+type GroupAlbumUpload struct {
+	Items []*GroupAlbumItem `json:"items"`
+	Count int               `json:"count"` // QQ 给出的总项数, 大于 Items 的长度时其余各项未能确定
+}
+
 // groupAlbumQua 是请求中自称的 QQ 版本. 页面从 User-Agent 读取它, 读不到时按 6.2.0 处理
 const groupAlbumQua = "V1_AND_SQ_8.9.50_3898_YYB_D"
 
 // groupAlbumMaxLists 限制为补齐一次上传而请求相册列表的次数, 每次只给 10 张时也够 80 张
 const groupAlbumMaxLists = 8
 
+// groupAlbumPause 是同一次上传中相邻两项的上传时间最多相差的秒数. 在 5651 次真实的上传中, 只有 7 次有更长的停顿
+const groupAlbumPause = 10
+
 // GetGroupAlbumUpload 按相册顺序返回群相册卡片所指的一次上传的图片和视频.
-// 卡片指向的页面最多列出前 9 项, 其余的从相册列表中补齐. 补不齐时只返回能确定的项, 并记入日志.
-func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string) ([]*GroupAlbumItem, error) {
+// 卡片指向的页面最多列出前 9 项, 其余的从相册列表中补齐. 不能确定其余各项时只返回页面列出的项, 并记入日志.
+func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string) (*GroupAlbumUpload, error) {
 	if _, ok := c.sig.PsKeyMap["qzone.qq.com"]; !ok {
 		return nil, errors.New("group album: no qzone.qq.com login key")
 	}
@@ -56,67 +65,86 @@ func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string)
 	if len(items) == 0 {
 		return nil, errors.New("group album: no pictures in the answer")
 	}
-	if missing := int(album.Get("uploadnum").Int()) - len(items); missing > 0 {
-		items = append(items, c.restOfGroupAlbumUpload(ctx, groupCode, albumID, items[len(items)-1].ID, missing)...)
+	count := int(album.Get("uploadnum").Int())
+	if count <= len(items) {
+		return &GroupAlbumUpload{items, len(items)}, nil
 	}
-	return items, nil
+	return &GroupAlbumUpload{append(items, c.restOfGroupAlbumUpload(ctx, groupCode, albumID, items, count-len(items))...), count}, nil
 }
 
-// restOfGroupAlbumUpload 从相册列表中取出排在 lastID 之后, 与它同一次上传的项, 最多 missing 项
-func (c *QQClient) restOfGroupAlbumUpload(ctx context.Context, groupCode int64, albumID, lastID string, missing int) []*GroupAlbumItem {
+// restOfGroupAlbumUpload 从相册列表中取出与页面列出的 items 同一次上传的其余 missing 项. 不能确定时返回空, 不返回一部分
+func (c *QQClient) restOfGroupAlbumUpload(ctx context.Context, groupCode int64, albumID string, items []*GroupAlbumItem, missing int) []*GroupAlbumItem {
 	var (
 		last, answer gjson.Result
 		later, found []gjson.Result
 		err          error
 		lists        int
+		complete     bool
 	)
+	lastID, listed := items[len(items)-1].ID, map[string]bool{}
+	for _, item := range items {
+		listed[item.ID] = true
+	}
 	for more := true; more && lists < groupAlbumMaxLists; lists++ {
 		if answer, err = c.getGroupAlbumList(ctx, groupCode, albumID, lastID); err != nil {
 			break
 		}
 		photos := answer.Get("data.photolist").Array()
-		for len(photos) > 0 && photos[0].Get("lloc").String() != lastID {
-			photos = photos[1:]
+		at := 0
+		for at < len(photos) && photos[at].Get("lloc").String() != lastID {
+			at++
 		}
-		if len(photos) < 2 { // 不含 lastID, 或其后已没有图片
+		before, photos := photos[:at], photos[at:]
+		if len(photos) < 2 { // 不含 lastID, 或相册到此为止
+			complete = len(photos) == 1 && len(found) == missing
 			break
 		}
 		if lists == 0 {
 			last = photos[0]
+			for _, pic := range before { // 同一秒的图片在页面和列表中的顺序可能不同
+				if pic.Get("uUploadTime").Int() == last.Get("uUploadTime").Int() && !listed[pic.Get("lloc").String()] {
+					later = append(later, pic)
+				}
+			}
 		}
-		later = append(later, photos[1:]...)
+		for _, pic := range photos[1:] {
+			if !listed[pic.Get("lloc").String()] {
+				later = append(later, pic)
+			}
+		}
 		lastID = photos[len(photos)-1].Get("lloc").String()
 		found, more = sameGroupAlbumUpload(last, later, missing)
+		complete = !more && len(found) == missing
 	}
-	items, parseErr := parseGroupAlbumItems(found)
-	if err == nil {
-		err = parseErr
+	if complete {
+		if items, err = parseGroupAlbumItems(found); err == nil {
+			return items
+		}
 	}
-	if len(items) < missing {
-		// 只记录字段名, 回答的内容含有地址和个人信息
-		c.warning("group album: found %d of %d further items among %d in %d lists, error: %v, fields of the last list: %s",
-			len(items), missing, len(later), lists, err, answer.Get("[@this.@keys,data.@keys,data.photolist.0.@keys]").Raw)
-	}
-	return items
+	// 只记录字段名, 回答的内容含有地址和个人信息
+	c.warning("group album: cannot tell the %d further items of an upload among %d in %d lists, error: %v, fields of the last list: %s",
+		missing, len(later), lists, err, answer.Get("[@this.@keys,data.@keys,data.photolist.0.@keys]").Raw)
+	return nil
 }
 
-// sameGroupAlbumUpload 从相册中排在 last 之后的 later 里选出与它同一次上传的项, 最多 missing 项. 还需要看更后面的图片时 more 为 true.
-// 同一次上传的 clientkey 相同, 但有的客户端不填, 也不能确定同一个人的两次上传一定不同, 因此还要看上传时间: 同一次上传的各项依次早一秒.
+// sameGroupAlbumUpload 从相册中排在 last 之后的 later 里选出与它同一次上传的 missing 项. 还需要看更后面的图片时 more 为 true, 无法确定时 found 不足 missing 项.
+// 同一次上传的 clientkey 相同, 但有的客户端不填, 也不能确定同一个人的两次上传一定不同. 因此同一个人的下一张图片必须与取出的最后一项明显隔开:
+// 两次上传混在一起时, 取满 missing 项后总会剩下几项, 紧跟在后面.
 func sameGroupAlbumUpload(last gjson.Result, later []gjson.Result, missing int) (found []gjson.Result, more bool) {
 	uploader, key, previous := last.Get("uploadUin").Int(), last.Get("clientkey").String(), last.Get("uUploadTime").Int()
 	for _, pic := range later {
 		uploaded := pic.Get("uUploadTime").Int()
-		if len(found) == missing && uploaded < previous {
+		if uploaded == 0 {
+			return nil, false
+		}
+		if previous-uploaded > groupAlbumPause && (key == "" || len(found) == missing) {
 			return found, false
 		}
 		if pic.Get("uploadUin").Int() != uploader || pic.Get("clientkey").String() != key {
 			continue
 		}
-		if uploaded == previous {
-			return nil, false // 同一个人的另一次上传混在其中, 无法区分
-		}
-		if uploaded > previous || key == "" && uploaded != previous-1 {
-			return found, false
+		if len(found) == missing || uploaded > previous {
+			return nil, false
 		}
 		found, previous = append(found, pic), uploaded
 	}
