@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,24 +24,146 @@ type GroupAlbumItem struct {
 	URL  string `json:"url"`  // 可用的最大尺寸, QQ 未给出地址时为空
 }
 
-// GetGroupAlbumUpload 读取群相册卡片指向的页面, 按相册顺序返回这次上传的图片和视频, 页面最多列出前 9 项.
-// 请求带有登录凭据, 因此不跟随重定向, 所有错误都不携带凭据与地址.
+// groupAlbumQua 是请求中自称的 QQ 版本. 页面从 User-Agent 读取它, 读不到时按 6.2.0 处理
+const groupAlbumQua = "V1_AND_SQ_8.9.50_3898_YYB_D"
+
+// groupAlbumMaxLists 限制为补齐一次上传而请求相册列表的次数, 每次只给 10 张时也够 80 张
+const groupAlbumMaxLists = 8
+
+// GetGroupAlbumUpload 按相册顺序返回群相册卡片所指的一次上传的图片和视频.
+// 卡片指向的页面最多列出前 9 项, 其余的从相册列表中补齐. 补不齐时只返回能确定的项, 并记入日志.
 func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string) ([]*GroupAlbumItem, error) {
 	if _, ok := c.sig.PsKeyMap["qzone.qq.com"]; !ok {
 		return nil, errors.New("group album: no qzone.qq.com login key")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	upload := fmt.Sprintf("https://mobile.qzone.qq.com/photo/group/batch?i=%s&u=%d&p=%s&a=422&v=2&cmd=2",
 		url.QueryEscape(albumID), groupCode, url.QueryEscape(batchID))
-	req, err := http.NewRequest(http.MethodGet, "https://h5.qzone.qq.com/groupphoto/inqq/detail/"+url.QueryEscape(upload)+"/groupphoto?_wv=3&_proxy=1", nil)
+	page, err := c.getGroupAlbum(ctx, "/detail/"+url.QueryEscape(upload)+"/groupphoto?_wv=3&_proxy=1", false)
+	if err != nil {
+		return nil, err
+	}
+	album, err := parseGroupAlbumPage(page)
+	if err != nil {
+		return nil, err
+	}
+	pics := album.Get("picdata").Array()
+	items, err := parseGroupAlbumItems(pics)
+	if err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, errors.New("group album: no pictures in the answer")
+	}
+	if missing := int(album.Get("uploadnum").Int()) - len(items); missing > 0 {
+		items = append(items, c.restOfGroupAlbumUpload(ctx, groupCode, albumID, items[len(items)-1].ID, missing)...)
+	}
+	return items, nil
+}
+
+// restOfGroupAlbumUpload 从相册列表中取出排在 lastID 之后, 与它同一次上传的项, 最多 missing 项
+func (c *QQClient) restOfGroupAlbumUpload(ctx context.Context, groupCode int64, albumID, lastID string, missing int) []*GroupAlbumItem {
+	var (
+		last, answer gjson.Result
+		later, found []gjson.Result
+		err          error
+		lists        int
+	)
+	for more := true; more && lists < groupAlbumMaxLists; lists++ {
+		if answer, err = c.getGroupAlbumList(ctx, groupCode, albumID, lastID); err != nil {
+			break
+		}
+		photos := answer.Get("data.photolist").Array()
+		for len(photos) > 0 && photos[0].Get("lloc").String() != lastID {
+			photos = photos[1:]
+		}
+		if len(photos) < 2 { // 不含 lastID, 或其后已没有图片
+			break
+		}
+		if lists == 0 {
+			last = photos[0]
+		}
+		later = append(later, photos[1:]...)
+		lastID = photos[len(photos)-1].Get("lloc").String()
+		found, more = sameGroupAlbumUpload(last, later, missing)
+	}
+	items, parseErr := parseGroupAlbumItems(found)
+	if err == nil {
+		err = parseErr
+	}
+	if len(items) < missing {
+		// 只记录字段名, 回答的内容含有地址和个人信息
+		c.warning("group album: found %d of %d further items among %d in %d lists, error: %v, fields of the last list: %s",
+			len(items), missing, len(later), lists, err, answer.Get("[@this.@keys,data.@keys,data.photolist.0.@keys]").Raw)
+	}
+	return items
+}
+
+// sameGroupAlbumUpload 从相册中排在 last 之后的 later 里选出与它同一次上传的项, 最多 missing 项. 还需要看更后面的图片时 more 为 true.
+// 同一次上传的 clientkey 相同, 但有的客户端不填. 这时只能依靠上传时间: 同一次上传的各项依次早一秒.
+func sameGroupAlbumUpload(last gjson.Result, later []gjson.Result, missing int) (found []gjson.Result, more bool) {
+	uploader, key, previous := last.Get("uploadUin").Int(), last.Get("clientkey").String(), last.Get("uUploadTime").Int()
+	for _, pic := range later {
+		uploaded := pic.Get("uUploadTime").Int()
+		if len(found) == missing && (key != "" || uploaded < previous) {
+			return found, false
+		}
+		if pic.Get("uploadUin").Int() != uploader || pic.Get("clientkey").String() != key {
+			continue
+		}
+		if key == "" && uploaded == previous {
+			return nil, false // 同一个人的另一次上传混在其中, 无法区分
+		}
+		if uploaded >= previous || key == "" && uploaded != previous-1 {
+			return found, false
+		}
+		found, previous = append(found, pic), uploaded
+	}
+	return found, key == "" || len(found) < missing
+}
+
+// getGroupAlbumList 请求相册中 curID 前后的图片, 参数与页面的大图浏览器相同
+func (c *QQClient) getGroupAlbumList(ctx context.Context, groupCode int64, albumID, curID string) (gjson.Result, error) {
+	query := url.Values{}
+	query.Set("cmd", "qunGetPhotoListEx")
+	query.Set("qunid", fmt.Sprint(groupCode))
+	query.Set("albumid", albumID)
+	query.Set("curlloc", curID)
+	query.Set("left", "1")
+	query.Set("right", "1")
+	query.Set("password", "")
+	query.Set("get_comment", "0")
+	query.Set("uin", fmt.Sprint(c.Uin))
+	query.Set("g_tk", fmt.Sprint(c.getGtk("qzone.qq.com")))
+	query.Set("qua", groupAlbumQua)
+	query.Set("format", "json")
+	query.Set("inCharset", "utf-8")
+	query.Set("outCharset", "utf-8")
+	body, err := c.getGroupAlbum(ctx, "?"+query.Encode(), true)
+	if err != nil {
+		return gjson.Result{}, err
+	}
+	if !gjson.ValidBytes(body) {
+		return gjson.Result{}, errors.New("group album: malformed list")
+	}
+	return gjson.ParseBytes(body), groupAlbumRefusal(body)
+}
+
+// getGroupAlbum 读取群相册网页的一个地址. ajax 为 true 时 QQ 返回 JSON, 否则返回页面.
+// 请求带有登录凭据, 因此不跟随重定向, 所有错误都不携带凭据与地址.
+func (c *QQClient) getGroupAlbum(ctx context.Context, address string, ajax bool) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://h5.qzone.qq.com/groupphoto/inqq"+address, nil)
 	if err != nil {
 		return nil, errors.New("group album: build request failed")
 	}
 	req.Header.Set("Cookie", c.getCookiesWithDomain("qzone.qq.com"))
-	// 页面从 User-Agent 读取 QQ 版本, 读不到时按 6.2.0 处理
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Mobile Safari/537.36 V1_AND_SQ_8.9.50_3898_YYB_D QQ/8.9.50.10650 NetType/WIFI")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Mobile Safari/537.36 "+groupAlbumQua+" QQ/8.9.50.10650 NetType/WIFI")
+	if ajax {
+		req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	}
 	client := http.Client{
 		Transport:     utils.Client.Transport,
-		Timeout:       20 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	resp, err := client.Do(req)
@@ -51,33 +174,41 @@ func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("group album: unexpected status %d", resp.StatusCode)
 	}
-	page, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("group album: read response failed: %w", err)
 	}
-	return parseGroupAlbumUpload(page)
+	return body, nil
 }
 
-// parseGroupAlbumUpload 解析页面内嵌的 window.syncData, 字段含义取自该页面的脚本
-func parseGroupAlbumUpload(page []byte) ([]*GroupAlbumItem, error) {
+// parseGroupAlbumPage 从页面内嵌的 window.syncData 中取出相册节点, 字段含义取自该页面的脚本
+func parseGroupAlbumPage(page []byte) (gjson.Result, error) {
 	_, script, ok := bytes.Cut(page, []byte("window.syncData = "))
 	if !ok {
-		return nil, errors.New("group album: page without data")
+		return gjson.Result{}, errors.New("group album: page without data")
 	}
 	var data json.RawMessage
 	if err := json.NewDecoder(bytes.NewReader(script)).Decode(&data); err != nil {
-		return nil, fmt.Errorf("group album: malformed data: %w", err)
+		return gjson.Result{}, fmt.Errorf("group album: malformed data: %w", err)
 	}
-	for _, code := range gjson.GetManyBytes(data, "code", "ret") { // 未登录时为 code, 上传已被删除时为 ret
+	return gjson.GetBytes(data, "detail_data.singledetail.5"), groupAlbumRefusal(data)
+}
+
+func groupAlbumRefusal(data []byte) error {
+	for _, code := range gjson.GetManyBytes(data, "code", "ret") { // 页面在未登录时用 code, 其余情况用 ret
 		if code.Int() != 0 {
-			return nil, fmt.Errorf("group album: refused with code %d", code.Int())
+			return fmt.Errorf("group album: refused with code %d", code.Int())
 		}
 	}
+	return nil
+}
+
+func parseGroupAlbumItems(pics []gjson.Result) ([]*GroupAlbumItem, error) {
 	var items []*GroupAlbumItem
-	for _, pic := range gjson.GetBytes(data, "detail_data.singledetail.5.picdata").Array() {
+	for _, pic := range pics {
 		item := &GroupAlbumItem{ID: pic.Get("lloc").String(), Type: "image"}
 		if item.ID == "" {
-			return nil, errors.New("group album: picture without id")
+			return items, errors.New("group album: picture without id")
 		}
 		// 0 为原图, 1 为大图. 没有 origin_size 的原图不一定能加载
 		sizes := []string{"photourl.1.url", "photourl.0.url", "photourl.11.url"}
@@ -97,9 +228,6 @@ func parseGroupAlbumUpload(page []byte) ([]*GroupAlbumItem, error) {
 			item.URL = "https:" + item.URL
 		}
 		items = append(items, item)
-	}
-	if len(items) == 0 {
-		return nil, errors.New("group album: no pictures in the answer")
 	}
 	return items, nil
 }
