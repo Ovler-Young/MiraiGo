@@ -84,8 +84,9 @@ func TestGetGroupAlbumUploadErrors(t *testing.T) {
 		`{"code":-3000,"message":"登陆态信息错误","subcode":-3000,"loginUin":""}`: "code -3000",
 
 		`{"detail_data":{"singledetail":[{},{},{},{},{},{"picdata":[]}]}}`: "no pictures",
-		`{"detail_data":null}`: "no pictures",
-		`{}`:                   "no pictures",
+		`{"detail_data":null}`:         "no pictures",
+		`{"ret":-12102,"msg":"图片不存在"}`: "code -12102",
+		`{}`:                           "no pictures",
 
 		``:          "malformed",
 		`undefined`: "malformed",

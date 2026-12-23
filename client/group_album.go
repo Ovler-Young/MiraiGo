@@ -23,7 +23,7 @@ type GroupAlbumItem struct {
 	URL  string `json:"url"`  // 可用的最大尺寸, QQ 未给出地址时为空
 }
 
-// GetGroupAlbumUpload 读取群相册卡片指向的页面, 按相册顺序返回这次上传的图片和视频.
+// GetGroupAlbumUpload 读取群相册卡片指向的页面, 按相册顺序返回这次上传的图片和视频, 页面最多列出前 9 项.
 // 请求带有登录凭据, 因此不跟随重定向, 所有错误都不携带凭据与地址.
 func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string) ([]*GroupAlbumItem, error) {
 	if _, ok := c.sig.PsKeyMap["qzone.qq.com"]; !ok {
@@ -68,8 +68,10 @@ func parseGroupAlbumUpload(page []byte) ([]*GroupAlbumItem, error) {
 	if err := json.NewDecoder(bytes.NewReader(script)).Decode(&data); err != nil {
 		return nil, fmt.Errorf("group album: malformed data: %w", err)
 	}
-	if code := gjson.GetBytes(data, "code").Int(); code != 0 {
-		return nil, fmt.Errorf("group album: refused with code %d", code)
+	for _, code := range gjson.GetManyBytes(data, "code", "ret") { // 未登录时为 code, 上传已被删除时为 ret
+		if code.Int() != 0 {
+			return nil, fmt.Errorf("group album: refused with code %d", code.Int())
+		}
 	}
 	var items []*GroupAlbumItem
 	for _, pic := range gjson.GetBytes(data, "detail_data.singledetail.5.picdata").Array() {
