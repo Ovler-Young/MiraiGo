@@ -250,12 +250,15 @@ func TestGetGroupAlbumUploadBeyondThePage(t *testing.T) {
 		"more than the limit":   {join(newer, large, older), large, 5, 9 + 8*5, 8},
 		"no more than uploaded": {join(keyed, older), keyed, 50, 14, 1},
 
-		"next upload seconds later":              {join(albumUpload("b", me, "b", 1015, 14), keyed, older), keyed, 50, 14, 1},
-		"next upload overlaps":                   {newestFirst(keyed, albumUpload("b", me, "b", 1005, 16)), keyed, 3, 14, 3},
-		"next upload overlaps, both without key": {newestFirst(keyless, albumUpload("b", me, "", 1005, 16)), keyless, 3, 9, 1},
-		"next upload overlaps, one without key":  {newestFirst(keyless, albumUpload("b", me, "b", 1005, 20)), keyless, 50, 14, 1},
-		"upload before it ends a second earlier": {join(keyless, albumUpload("b", me, "", 986, 14)), keyless, 50, 14, 1},
-		"upload of another person overlaps":      {newestFirst(keyless, albumUpload("b", other, "", 1005, 40)), keyless, 50, 14, 1},
+		"next upload seconds later":                          {join(albumUpload("b", me, "b", 1015, 14), keyed, older), keyed, 50, 14, 1},
+		"next upload overlaps":                               {newestFirst(keyed, albumUpload("b", me, "b", 1005, 16)), keyed, 3, 14, 4},
+		"next upload overlaps, both without key":             {newestFirst(keyless, albumUpload("b", me, "", 1005, 16)), keyless, 3, 9, 1},
+		"next upload overlaps, one without key":              {newestFirst(keyless, albumUpload("b", me, "b", 1005, 20)), keyless, 50, 14, 1},
+		"next upload overlaps, same key":                     {newestFirst(keyed, albumUpload("b", me, "a", 1005, 16)), keyed, 50, 9, 1},
+		"upload before it overlaps, same key":                {newestFirst(keyed, albumUpload("b", me, "a", 990, 10)), keyed, 50, 9, 1},
+		"upload before it ends in its last second, same key": {newestFirst(keyed, albumUpload("b", me, "a", 987, 10)), keyed, 5, 9, 2},
+		"upload before it ends a second earlier":             {join(keyless, albumUpload("b", me, "", 986, 14)), keyless, 50, 14, 1},
+		"upload of another person overlaps":                  {newestFirst(keyless, albumUpload("b", other, "", 1005, 40)), keyless, 50, 14, 1},
 
 		"item deleted":             {join(newer, without(keyed, 11), older), without(keyed, 11), 50, 13, 1},
 		"item deleted without key": {join(newer, without(keyless, 11), older), without(keyless, 11), 50, 11, 1},
@@ -280,7 +283,7 @@ func TestGetGroupAlbumUploadBeyondThePage(t *testing.T) {
 		})
 	}
 
-	_, sent, err := readAlbumUpload(t, albumServer(keyed, keyed, 50, nil))
+	_, sent, err := readAlbumUpload(t, albumServer(join(keyed, older), keyed, 50, nil))
 	require.NoError(t, err)
 	require.Len(t, sent, 2)
 	assert.Equal(t, "h5.qzone.qq.com/groupphoto/inqq", sent[1].URL.Host+sent[1].URL.Path)

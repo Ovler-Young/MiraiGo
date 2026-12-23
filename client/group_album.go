@@ -101,26 +101,26 @@ func (c *QQClient) restOfGroupAlbumUpload(ctx context.Context, groupCode int64, 
 }
 
 // sameGroupAlbumUpload 从相册中排在 last 之后的 later 里选出与它同一次上传的项, 最多 missing 项. 还需要看更后面的图片时 more 为 true.
-// 同一次上传的 clientkey 相同, 但有的客户端不填. 这时只能依靠上传时间: 同一次上传的各项依次早一秒.
+// 同一次上传的 clientkey 相同, 但有的客户端不填, 也不能确定同一个人的两次上传一定不同, 因此还要看上传时间: 同一次上传的各项依次早一秒.
 func sameGroupAlbumUpload(last gjson.Result, later []gjson.Result, missing int) (found []gjson.Result, more bool) {
 	uploader, key, previous := last.Get("uploadUin").Int(), last.Get("clientkey").String(), last.Get("uUploadTime").Int()
 	for _, pic := range later {
 		uploaded := pic.Get("uUploadTime").Int()
-		if len(found) == missing && (key != "" || uploaded < previous) {
+		if len(found) == missing && uploaded < previous {
 			return found, false
 		}
 		if pic.Get("uploadUin").Int() != uploader || pic.Get("clientkey").String() != key {
 			continue
 		}
-		if key == "" && uploaded == previous {
+		if uploaded == previous {
 			return nil, false // 同一个人的另一次上传混在其中, 无法区分
 		}
-		if uploaded >= previous || key == "" && uploaded != previous-1 {
+		if uploaded > previous || key == "" && uploaded != previous-1 {
 			return found, false
 		}
 		found, previous = append(found, pic), uploaded
 	}
-	return found, key == "" || len(found) < missing
+	return found, true
 }
 
 // getGroupAlbumList 请求相册中 curID 前后的图片, 参数与页面的大图浏览器相同
