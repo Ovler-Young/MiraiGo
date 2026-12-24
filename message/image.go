@@ -64,6 +64,9 @@ const (
 	HotSearchImage  ImageBizType = 13
 )
 
+// stickerSummary is the text QQ clients send along with the biz type of a sticker.
+const stickerSummary = "[动画表情]"
+
 /* ------ Implementations ------ */
 
 func NewGroupImage(id string, md5 []byte, fid int64, size, width, height, imageType int32) *GroupImageElement {
@@ -142,6 +145,9 @@ func (e *GroupImageElement) Pack() (r []*msg.Elem) {
 	}
 	if e.ImageBizType != UnknownBizType {
 		res.ImageBizType = proto.Uint32(uint32(e.ImageBizType))
+		if e.EffectID == 0 { // a show pic is not a sticker
+			res.TextSummary = proto.String(stickerSummary)
+		}
 	}
 	cface.PbReserve, _ = proto.Marshal(res)
 	elem := &msg.Elem{CustomFace: cface}
@@ -175,6 +181,13 @@ func (e *FriendImageElement) Pack() []*msg.Elem {
 			},
 		}
 		return []*msg.Elem{flashElem, textHint}
+	}
+
+	if e.ImageBizType != UnknownBizType {
+		image.PbReserve = &msg.NotOnlineImage_PbReserve{
+			ImageBizType: proto.Uint32(uint32(e.ImageBizType)),
+			TextSummary:  proto.String(stickerSummary),
+		}
 	}
 
 	elem := &msg.Elem{NotOnlineImage: image}

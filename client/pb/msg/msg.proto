@@ -458,6 +458,8 @@ message NotOnlineImage {
 
   // TODO: find this message
   message PbReserve {
+    optional uint32 imageBizType = 1;
+    optional string textSummary = 8;
     optional string url = 30;
   }
   optional PbReserve pbReserve = 29;
