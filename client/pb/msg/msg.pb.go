@@ -890,8 +890,10 @@ type ElemFlags2_Inst struct {
 
 // TODO: find this message
 type NotOnlineImage_PbReserve struct {
-	Url proto.Option[string] `protobuf:"bytes,30,opt"`
-	_   [0]func()
+	ImageBizType proto.Option[uint32] `protobuf:"varint,1,opt"`
+	TextSummary  proto.Option[string] `protobuf:"bytes,8,opt"`
+	Url          proto.Option[string] `protobuf:"bytes,30,opt"`
+	_            [0]func()
 }
 
 type PbMultiMediaElement struct {

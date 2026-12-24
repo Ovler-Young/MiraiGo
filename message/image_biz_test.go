@@ -1,6 +1,7 @@
 package message
 
 import (
+	"encoding/hex"
 	"testing"
 
 	"github.com/Ovler-Young/MiraiGo/client/pb/msg"
@@ -161,6 +162,48 @@ func TestParseMessageElemsPathlessOrigUrl(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Errorf("Url = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestImagePackStickerMark(t *testing.T) {
+	private := func(bizType ImageBizType, flash bool) IRichMessageElement {
+		return &FriendImageElement{ImageId: "/f", Md5: []byte{0xAA}, Width: 3, Height: 4, ImageBizType: bizType, Flash: flash}
+	}
+	group := func(bizType ImageBizType, flash bool, effect int32) IRichMessageElement {
+		return &GroupImageElement{ImageId: "g", FileId: 7, Md5: []byte{0xAA}, Size: 5, Width: 3, Height: 4, ImageType: 2000,
+			ImageBizType: bizType, Flash: flash, EffectID: effect}
+	}
+	const (
+		summary = "5be58aa8e794bbe8a1a8e683855d" // [动画表情]
+
+		// the image messages without their reserve, which is the last field of both
+		privateBody = "0a022f661a022f663a01aa4004480352022f666801a00100"
+		groupBody   = "1201672a04000000003807504260016a01aa880105a001d00fb00103b80104c80105"
+		showBody    = "1201672a04110000003807504260016a01aa880105a001d00fb00103b80104c80105"
+	)
+	tests := []struct {
+		name string
+		elem IRichMessageElement
+		want string // the first packed element
+	}{
+		{"private photo", private(0, false), "2218" + privateBody},
+		{"private sticker", private(1, false), "222d" + privateBody + "ea0112" + "0801" + "420e" + summary},
+		{"private flash", private(1, true), "aa031e0803121a1218" + privateBody},
+		{"group photo", group(0, false, 0), "4225" + groupBody + "920200"},
+		{"group sticker", group(1, false, 0), "4237" + groupBody + "920212" + "0801" + "4a0e" + summary},
+		{"group flash", group(1, true, 0), "aa0328080312240a22" + groupBody},
+		{"group show", group(1, false, 40000), "4231" + showBody + "92020c" + "0801" + "3a0808c0b80212027b7d"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := proto.Marshal(tt.elem.Pack()[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hex.EncodeToString(got) != tt.want {
+				t.Errorf("packed %x, want %s", got, tt.want)
 			}
 		})
 	}
