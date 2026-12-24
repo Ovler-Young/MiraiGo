@@ -294,6 +294,10 @@ func (c *QQClient) waitPacketTimeoutSyncF(cmd string, timeout time.Duration, fil
 // sendAndWaitDynamic
 // 发送数据包并返回需要解析的 response
 func (c *QQClient) sendAndWaitDynamic(seq uint16, pkt []byte) ([]byte, error) {
+	return c.sendAndWaitDynamicTimeout(seq, pkt, time.Second*15)
+}
+
+func (c *QQClient) sendAndWaitDynamicTimeout(seq uint16, pkt []byte, timeout time.Duration) ([]byte, error) {
 	ch := make(chan []byte, 1)
 	c.handlers.Store(seq, &handlerInfo{fun: func(i any, err error) { ch <- i.([]byte) }, dynamic: true})
 	err := c.sendPacket(pkt)
@@ -304,7 +308,7 @@ func (c *QQClient) sendAndWaitDynamic(seq uint16, pkt []byte) ([]byte, error) {
 	select {
 	case rsp := <-ch:
 		return rsp, nil
-	case <-time.After(time.Second * 15):
+	case <-time.After(timeout):
 		c.handlers.Delete(seq)
 		return nil, errors.New("Packet timed out")
 	}
