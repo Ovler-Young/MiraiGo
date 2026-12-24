@@ -1,10 +1,12 @@
 package client
 
 import (
+	"strings"
 	"time"
 
 	"github.com/pkg/errors"
 
+	"github.com/Ovler-Young/MiraiGo/client/pb/cmd0x346"
 	"github.com/Ovler-Young/MiraiGo/client/pb/cmd0x388"
 	"github.com/Ovler-Young/MiraiGo/client/pb/msg"
 	"github.com/Ovler-Young/MiraiGo/internal/proto"
@@ -20,6 +22,20 @@ func (c *QQClient) groupVoiceLink(m *msg.Message) string {
 		return "http://grouptalk.c2c.qq.com" + string(para)
 	}
 	return c.fetchVoiceLink("PttStore.GroupPttDown", buildGroupVoiceLinkReq(m), decodeGroupVoiceLinkRsp)
+}
+
+// privateVoiceLink 返回私聊语音的下载链接, 无法取得时返回空字符串
+func (c *QQClient) privateVoiceLink(m *msg.Message) string {
+	ptt := m.Body.RichText.Ptt
+	if len(ptt.DownPara) != 0 {
+		return string(ptt.DownPara)
+	}
+	peer := m.Head.FromUin.Unwrap()
+	if peer == c.Uin {
+		peer = m.Head.ToUin.Unwrap()
+	}
+	return c.fetchVoiceLink("PttCenterSvr.pb_pttCenter_CMD_REQ_APPLY_DOWNLOAD-1200",
+		buildPrivateVoiceLinkReq(peer, ptt.FileUuid), decodePrivateVoiceLinkRsp)
 }
 
 func (c *QQClient) fetchVoiceLink(cmd string, req []byte, decode func([]byte) (string, error)) string {
@@ -74,4 +90,33 @@ func decodeGroupVoiceLinkRsp(payload []byte) (string, error) {
 		return "", errors.Errorf("no link in response: result %d msg: %s", rsp.Result.Unwrap(), rsp.FailMsg)
 	}
 	return "http://" + domain + string(rsp.DownPara), nil
+}
+
+func buildPrivateVoiceLinkReq(peer int64, fileUUID []byte) []byte {
+	return proto.DynamicMessage{
+		1:   uint32(1200),                                                 // Cmd
+		14:  proto.DynamicMessage{10: peer, 20: fileUUID, 501: uint32(1)}, // ApplyDownloadReq: Uin, Uuid, NeedHttpsUrl
+		101: uint32(17),                                                   // BusinessId
+		102: uint32(104),                                                  // ClientType
+	}.Encode()
+}
+
+func decodePrivateVoiceLinkRsp(payload []byte) (string, error) {
+	body := new(cmd0x346.C346RspBody)
+	if err := proto.Unmarshal(payload, body); err != nil {
+		return "", errors.Wrap(err, "failed to unmarshal protobuf message")
+	}
+	rsp := body.ApplyDownloadRsp
+	if rsp == nil {
+		return "", errors.New("no voice in response")
+	}
+	if info := rsp.DownloadInfo; rsp.RetCode == 0 && info != nil {
+		if strings.HasPrefix(info.DownloadUrl, "http") {
+			return info.DownloadUrl, nil
+		}
+		if info.DownloadDomain != "" && info.DownloadUrl != "" {
+			return "http://" + info.DownloadDomain + info.DownloadUrl, nil
+		}
+	}
+	return "", errors.Errorf("no link in response: result %d msg: %s", rsp.RetCode, rsp.RetMsg)
 }

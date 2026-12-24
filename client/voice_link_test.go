@@ -78,11 +78,13 @@ func voiceTestURL(t *testing.T, elems []message.IMessageElement) string {
 	return voice.Url
 }
 
-// 期望值按 mirai Cmd0x388 的字段编号独立编码
+// 期望值按 mirai Cmd0x388 与 Cmd0x346 的字段编号独立编码
 func TestVoiceLinkReq(t *testing.T) {
 	m := voiceTestMessage("")
 	assert.Equal(t, "08031004324108959aef3a10914e2210000102030405060708090a0b0c0d0e0f28053009380040034a05382e352e3550d285d8cc045a0e67726f75702d66696c652d6b65796001",
 		hex.EncodeToString(buildGroupVoiceLinkReq(m)))
+	assert.Equal(t, "08b009721350924ea2010a2f66696c652d75756964a81f01a80611b00668",
+		hex.EncodeToString(buildPrivateVoiceLinkReq(voiceTestSender, m.Body.RichText.Ptt.FileUuid)))
 }
 
 func TestGroupVoiceLink(t *testing.T) {
@@ -108,15 +110,43 @@ func TestGroupVoiceLink(t *testing.T) {
 	}
 }
 
+func TestPrivateVoiceLink(t *testing.T) {
+	c, answers := voiceTestClient(t)
+	entry := func(e proto.DynamicMessage) []byte { return proto.DynamicMessage{14: e}.Encode() }
+	link := func(d proto.DynamicMessage) []byte {
+		return entry(proto.DynamicMessage{20: "success", 30: d})
+	}
+	for name, x := range map[string]struct {
+		answer []byte
+		link   string
+	}{
+		"full link":  {link(proto.DynamicMessage{30: "x.example", 50: "https://voice.example/?K"}), "https://voice.example/?K"},
+		"path":       {link(proto.DynamicMessage{30: "voice.example", 50: "/?K"}), "http://voice.example/?K"},
+		"error code": {entry(proto.DynamicMessage{10: int32(-1), 20: "gone", 30: proto.DynamicMessage{50: "https://voice.example/?K"}}), ""},
+		"no entry":   {[]byte{}, ""},
+		"no info":    {entry(proto.DynamicMessage{20: "success"}), ""},
+		"no host":    {link(proto.DynamicMessage{50: "/?K"}), ""},
+		"no path":    {link(proto.DynamicMessage{30: "voice.example"}), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answers <- x.answer
+			m := c.parsePrivateMessage(voiceTestMessage(""))
+			assert.Equal(t, x.link, voiceTestURL(t, m.Elements))
+		})
+	}
+}
+
 func TestVoiceLinkNoAnswer(t *testing.T) {
 	wait := voiceLinkWait
 	voiceLinkWait = 50 * time.Millisecond
 	defer func() { voiceLinkWait = wait }()
 	silent, _ := voiceTestClient(t)
 	assert.Empty(t, voiceTestURL(t, silent.parseGroupMessage(voiceTestMessage("")).Elements))
+	assert.Empty(t, voiceTestURL(t, silent.parsePrivateMessage(voiceTestMessage("")).Elements))
 }
 
 func TestVoiceLinkInMessage(t *testing.T) {
 	c, _ := voiceTestClient(t) // 不回复请求: 发出请求则得到空链接
 	assert.Equal(t, "http://grouptalk.c2c.qq.com/?K", voiceTestURL(t, c.parseGroupMessage(voiceTestMessage("/?K")).Elements))
+	assert.Equal(t, "http://voice.example/?K", voiceTestURL(t, c.parsePrivateMessage(voiceTestMessage("http://voice.example/?K")).Elements))
 }
