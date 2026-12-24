@@ -220,7 +220,7 @@ func (c *QQClient) parsePrivateMessage(msg *msg.Message) *message.PrivateMessage
 						Name: msg.Body.RichText.Ptt.FileName.Unwrap(),
 						Md5:  msg.Body.RichText.Ptt.FileMd5,
 						Size: msg.Body.RichText.Ptt.FileSize.Unwrap(),
-						Url:  string(msg.Body.RichText.Ptt.DownPara),
+						Url:  c.privateVoiceLink(msg),
 					},
 				}
 			}
