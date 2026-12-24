@@ -30,6 +30,7 @@ import (
 	"github.com/Ovler-Young/MiraiGo/client/pb/msg"
 	"github.com/Ovler-Young/MiraiGo/client/pb/multimsg"
 	"github.com/Ovler-Young/MiraiGo/internal/proto"
+	"github.com/Ovler-Young/MiraiGo/message"
 )
 
 type warningLogger struct {
@@ -311,4 +312,26 @@ func TestDownloadForwardAddresses(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.Eventually(t, nothingLeft, time.Second, 10*time.Millisecond, "a goroutine or connection is left")
+}
+
+func TestForwardWithUnreadablePart(t *testing.T) {
+	inner := func(uin int64, nick string, time int32, elem *msg.Elem) *msg.Message {
+		return &msg.Message{
+			Head: &msg.MessageHead{FromUin: proto.Int64(uin), FromNick: proto.String(nick), MsgTime: proto.Int32(time)},
+			Body: &msg.MessageBody{RichText: &msg.RichText{Elems: []*msg.Elem{elem}}},
+		}
+	}
+	text := func(s string) *msg.Elem { return &msg.Elem{Text: &msg.Text{Str: proto.String(s)}} }
+	voice := &msg.Elem{CommonElem: &msg.CommonElem{
+		ServiceType: proto.Int32(48), BusinessType: proto.Int32(22),
+		PbElem: []byte{0x0A, 5, 0x0A, 3, 0x12, 1, 'u'}, // only the file id
+	}}
+	linker := forwardMsgLinker{items: map[string]*msg.PbMultiMsgItem{"MultiMsg": {Buffer: &msg.PbMultiMsgNew{Msg: []*msg.Message{
+		inner(1, "a", 100, text("before")), inner(2, "b", 200, voice), inner(3, "c", 300, text("after")),
+	}}}}}
+	assert.Equal(t, []*message.ForwardNode{
+		{SenderId: 1, SenderName: "a", Time: 100, Message: []message.IMessageElement{message.NewText("before")}},
+		{SenderId: 2, SenderName: "b", Time: 200, Message: []message.IMessageElement{message.NewText("[语音无法读取]")}},
+		{SenderId: 3, SenderName: "c", Time: 300, Message: []message.IMessageElement{message.NewText("after")}},
+	}, linker.link("MultiMsg").Nodes)
 }

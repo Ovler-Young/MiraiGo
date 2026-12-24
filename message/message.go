@@ -633,6 +633,19 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 			case 48:
 				img := &msg.PbMultiMediaElement{}
 				_ = proto.Unmarshal(elem.CommonElem.PbElem, img)
+				if img.Elem1 == nil || img.Elem1.Meta == nil || img.Elem1.Meta.Data == nil || img.Elem1.Data == nil ||
+					img.Elem2 == nil || img.Elem2.Data == nil {
+					// Voices and videos come as this element too, and can lack the data of a picture.
+					switch elem.CommonElem.BusinessType.Unwrap() {
+					case 11, 21: // private, group
+						res = append(res, NewText("[视频无法读取]"))
+					case 12, 22:
+						res = append(res, NewText("[语音无法读取]"))
+					default:
+						res = append(res, NewText("[媒体内容无法读取]"))
+					}
+					break
+				}
 				domain := img.Elem1.Data.Domain.Unwrap()
 				ntBizType := ImageBizType(img.Elem2.Data.BizType.Unwrap())
 
