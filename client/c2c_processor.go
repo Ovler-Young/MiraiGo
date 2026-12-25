@@ -281,6 +281,7 @@ func msgType0x211Decoder(c *QQClient, pMsg *msg.Message, info network.RequestPar
 			FileName:    string(sub4.NotOnlineFile.FileName),
 			FileSize:    sub4.NotOnlineFile.FileSize.Unwrap(),
 			Sender:      pMsg.Head.FromUin.Unwrap(),
+			Target:      pMsg.Head.ToUin.Unwrap(),
 			DownloadUrl: rsp.(string),
 		})
 	}
