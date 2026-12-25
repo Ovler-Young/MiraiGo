@@ -167,6 +167,13 @@ func TestParseMessageElemsPathlessOrigUrl(t *testing.T) {
 	}
 }
 
+func TestNewGroupImageUrl(t *testing.T) {
+	want := "https://gchat.qpic.cn/gchatpic_new/1/0-0-0AFF/0?term=2"
+	if got := NewGroupImage("g", []byte{0x0A, 0xFF}, 7, 5, 3, 4, 1000).Url; got != want {
+		t.Errorf("Url = %q, want %q", got, want)
+	}
+}
+
 func TestImagePackStickerMark(t *testing.T) {
 	private := func(bizType ImageBizType, flash bool) IRichMessageElement {
 		return &FriendImageElement{ImageId: "/f", Md5: []byte{0xAA}, Width: 3, Height: 4, ImageBizType: bizType, Flash: flash}
