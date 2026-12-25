@@ -189,6 +189,7 @@ type (
 		FileName    string
 		FileSize    int64
 		Sender      int64
+		Target      int64
 		DownloadUrl string
 	}
 
