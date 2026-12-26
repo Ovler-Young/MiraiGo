@@ -78,7 +78,7 @@ func (c *QQClient) ConnectionQualityTest() *ConnectionQualityInfo {
 		}
 	}()
 	start := time.Now()
-	if _, err := utils.HttpGetBytes("https://ssl.htdata.qq.com", ""); err == nil {
+	if _, err := utils.HttpGetBytes("https://ssl.htdata.qq.com", utils.AppUserAgent, ""); err == nil {
 		r.LongMessageServerResponseLatency = time.Since(start).Milliseconds()
 	} else {
 		c.error("test long message server response latency error: %v", err)

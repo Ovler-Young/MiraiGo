@@ -81,6 +81,7 @@ func GenRandomDevice() *DeviceInfo {
 	hex.Encode(device.AndroidId, r)
 	device.GenNewGuid()
 	device.GenNewTgtgtKey()
+	utils.AppUserAgent = device.UserAgent()
 	device.RequestQImei()
 	return device
 }

@@ -59,7 +59,7 @@ func (info *Device) RequestQImei() {
 		"extra":  "",
 	})
 
-	resp, _ := utils.HttpPostBytesWithCookie("https://snowflake.qq.com/ola/android", postData, "", "application/json")
+	resp, _ := utils.HttpPostBytesWithCookie("https://snowflake.qq.com/ola/android", utils.AppUserAgent, postData, "", "application/json")
 	if gjson.GetBytes(resp, "code").Int() != 0 {
 		return
 	}
