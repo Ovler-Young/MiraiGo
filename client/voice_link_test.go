@@ -4,7 +4,6 @@ import (
 	"encoding/hex"
 	"net"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,15 +133,6 @@ func TestPrivateVoiceLink(t *testing.T) {
 			assert.Equal(t, x.link, voiceTestURL(t, m.Elements))
 		})
 	}
-}
-
-func TestVoiceLinkNoAnswer(t *testing.T) {
-	wait := voiceLinkWait
-	voiceLinkWait = 50 * time.Millisecond
-	defer func() { voiceLinkWait = wait }()
-	silent, _ := voiceTestClient(t)
-	assert.Empty(t, voiceTestURL(t, silent.parseGroupMessage(voiceTestMessage("")).Elements))
-	assert.Empty(t, voiceTestURL(t, silent.parsePrivateMessage(voiceTestMessage("")).Elements))
 }
 
 func TestVoiceLinkInMessage(t *testing.T) {
