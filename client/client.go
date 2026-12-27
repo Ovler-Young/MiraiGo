@@ -3,6 +3,7 @@ package client
 import (
 	"crypto/md5"
 	"fmt"
+	"math"
 	"math/rand"
 	"net/netip"
 	"sort"
@@ -82,6 +83,7 @@ type QQClient struct {
 	// event handles
 	eventHandlers                     eventHandlers
 	PrivateMessageEvent               EventHandle[*message.PrivateMessage]
+	OfflinePrivateMessageEvent        EventHandle[*OfflinePrivateMessage]
 	TempMessageEvent                  EventHandle[*TempMessageEvent]
 	GroupMessageEvent                 EventHandle[*message.GroupMessage]
 	SelfPrivateMessageEvent           EventHandle[*message.PrivateMessage]
@@ -112,7 +114,9 @@ type QQClient struct {
 
 	// message state
 	msgSvcCache            *utils.Cache[unit]
+	msgSvcLock             sync.Mutex
 	lastC2CMsgTime         int64
+	loginTime              atomic.Int64 // when the last login was done, math.MaxInt64 during a login
 	transCache             *utils.Cache[unit]
 	groupSysMsgCache       *GroupSystemMessages
 	msgBuilders            syncx.Map[int32, *messageBuilder]
@@ -380,6 +384,8 @@ func (c *QQClient) RequestSMS() bool {
 }
 
 func (c *QQClient) init(tokenLogin bool) error {
+	c.loginTime.Store(math.MaxInt64)
+	defer func() { c.loginTime.Store(time.Now().Unix()) }()
 	if len(c.sig.G) == 0 {
 		c.warning("device lock is disabled. HTTP API may fail.")
 	}
