@@ -137,6 +137,7 @@ func (c *QQClient) bigDataRequest(subCmd uint32, req proto.Message) ([]byte, err
 		w.Write(body)
 		w.WriteByte(41)
 	})))
+	httpReq.Header.Set("User-Agent", utils.AppUserAgent)
 	rsp, err := http.DefaultClient.Do(httpReq)
 	if err != nil {
 		return nil, errors.Wrap(err, "request error")

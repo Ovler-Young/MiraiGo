@@ -64,7 +64,7 @@ const (
 var honorRe = regexp.MustCompile(`window\.__INITIAL_STATE__\s*?=\s*?(\{.*\})`)
 
 func (c *QQClient) GetGroupHonorInfo(groupCode int64, honorType HonorType) (*GroupHonorInfo, error) {
-	b, err := utils.HttpGetBytes(fmt.Sprintf("https://qun.qq.com/interactive/honorlist?gc=%d&type=%d", groupCode, honorType), c.getCookiesWithDomain("qun.qq.com"))
+	b, err := utils.HttpGetBytes(fmt.Sprintf("https://qun.qq.com/interactive/honorlist?gc=%d&type=%d", groupCode, honorType), utils.WebViewUserAgent, c.getCookiesWithDomain("qun.qq.com"))
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func (c *QQClient) GetGroupHonorInfo(groupCode int64, honorType HonorType) (*Gro
 func (c *QQClient) GetTts(text string) ([]byte, error) {
 	apiUrl := "https://textts.qq.com/cgi-bin/tts"
 	data := fmt.Sprintf(`{"appid": "201908021016","sendUin": %v,"text": %q}`, c.Uin, text)
-	rsp, err := utils.HttpPostBytesWithCookie(apiUrl, []byte(data), c.getCookies())
+	rsp, err := utils.HttpPostBytesWithCookie(apiUrl, utils.AppUserAgent, []byte(data), c.getCookies())
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to post to tts server")
 	}
@@ -185,6 +185,7 @@ func (c *QQClient) GetGroupNotice(groupCode int64) (l []*GroupNoticeMessage, err
 	v.Set("n", "20")
 
 	req, _ := http.NewRequest(http.MethodGet, "https://web.qun.qq.com/cgi-bin/announce/get_t_list?"+v.Encode(), nil)
+	req.Header.Set("User-Agent", utils.WebViewUserAgent)
 	req.Header.Set("Cookie", c.getCookies())
 	rsp, err := utils.Client.Do(req)
 	if err != nil {
@@ -251,6 +252,7 @@ func (c *QQClient) uploadGroupNoticePic(img []byte) (*noticeImage, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "new request error")
 	}
+	req.Header.Set("User-Agent", utils.WebViewUserAgent)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	req.Header.Set("Cookie", c.getCookies())
 	resp, err := http.DefaultClient.Do(req)
@@ -277,7 +279,7 @@ func (c *QQClient) uploadGroupNoticePic(img []byte) (*noticeImage, error) {
 // AddGroupNoticeSimple 发群公告
 func (c *QQClient) AddGroupNoticeSimple(groupCode int64, text string) (noticeId string, err error) {
 	body := fmt.Sprintf(`qid=%v&bkn=%v&text=%v&pinned=0&type=1&settings={"is_show_edit_card":0,"tip_window_type":1,"confirm_required":1}`, groupCode, c.getCSRFToken(), url.QueryEscape(text))
-	resp, err := utils.HttpPostBytesWithCookie("https://web.qun.qq.com/cgi-bin/announce/add_qun_notice?bkn="+fmt.Sprint(c.getCSRFToken()), []byte(body), c.getCookiesWithDomain("qun.qq.com"))
+	resp, err := utils.HttpPostBytesWithCookie("https://web.qun.qq.com/cgi-bin/announce/add_qun_notice?bkn="+fmt.Sprint(c.getCSRFToken()), utils.WebViewUserAgent, []byte(body), c.getCookiesWithDomain("qun.qq.com"))
 	if err != nil {
 		return "", errors.Wrap(err, "request error")
 	}
@@ -296,7 +298,7 @@ func (c *QQClient) AddGroupNoticeWithPic(groupCode int64, text string, pic []byt
 		return "", err
 	}
 	body := fmt.Sprintf(`qid=%v&bkn=%v&text=%v&pinned=0&type=1&settings={"is_show_edit_card":0,"tip_window_type":1,"confirm_required":1}&pic=%v&imgWidth=%v&imgHeight=%v`, groupCode, c.getCSRFToken(), url.QueryEscape(text), img.ID, img.Width, img.Height)
-	resp, err := utils.HttpPostBytesWithCookie("https://web.qun.qq.com/cgi-bin/announce/add_qun_notice?bkn="+fmt.Sprint(c.getCSRFToken()), []byte(body), c.getCookiesWithDomain("qun.qq.com"))
+	resp, err := utils.HttpPostBytesWithCookie("https://web.qun.qq.com/cgi-bin/announce/add_qun_notice?bkn="+fmt.Sprint(c.getCSRFToken()), utils.WebViewUserAgent, []byte(body), c.getCookiesWithDomain("qun.qq.com"))
 	if err != nil {
 		return "", errors.Wrap(err, "request error")
 	}
@@ -310,7 +312,7 @@ func (c *QQClient) AddGroupNoticeWithPic(groupCode int64, text string, pic []byt
 
 func (c *QQClient) DelGroupNotice(groupCode int64, fid string) error {
 	body := fmt.Sprintf(`fid=%s&qid=%v&bkn=%v&ft=23&op=1`, fid, groupCode, c.getCSRFToken())
-	_, err := utils.HttpPostBytesWithCookie("https://web.qun.qq.com/cgi-bin/announce/del_feed", []byte(body), c.getCookiesWithDomain("qun.qq.com"))
+	_, err := utils.HttpPostBytesWithCookie("https://web.qun.qq.com/cgi-bin/announce/del_feed", utils.WebViewUserAgent, []byte(body), c.getCookiesWithDomain("qun.qq.com"))
 	if err != nil {
 		return errors.Wrap(err, "request error")
 	}

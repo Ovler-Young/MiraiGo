@@ -72,6 +72,7 @@ func (c *QQClient) GetModelShow(modelName string) ([]*ModelVariant, error) {
 	data, _ := json.Marshal(req)
 	b, err := utils.HttpGetBytes(
 		fmt.Sprintf("https://proxy.vip.qq.com/cgi-bin/srfentry.fcgi?ts=%d&daid=18&g_tk=%d&pt4_token=&data=%s", ts, g_tk, url.QueryEscape(string(data))),
+		utils.WebViewUserAgent,
 		c.getCookiesWithDomain("vip.qq.com"),
 	)
 	if err != nil {
@@ -109,6 +110,7 @@ func (c *QQClient) SetModelShow(modelName string, modelShow string) error {
 	data, _ := json.Marshal(req)
 	_, err := utils.HttpGetBytes(
 		fmt.Sprintf("https://proxy.vip.qq.com/cgi-bin/srfentry.fcgi?ts=%d&daid=18&g_tk=%d&pt4_token=&data=%s", ts, g_tk, url.QueryEscape(string(data))),
+		utils.WebViewUserAgent,
 		c.getCookiesWithDomain("vip.qq.com"),
 	)
 	if err != nil {

@@ -230,8 +230,7 @@ func getForward(ctx context.Context, url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header["User-Agent"] = []string{"QQ/8.2.0.1296 CFNetwork/1126"}
-	req.Header["Net-Type"] = []string{"Wifi"}
+	req.Header["User-Agent"] = []string{utils.AppUserAgent}
 	// Every request opens a new connection: a shared one can be dead for minutes and stall every download. It is dialed with
 	// the ctx of the request, because the transport itself does not stop a dial when its request is cancelled.
 	client := &http.Client{Transport: &http.Transport{

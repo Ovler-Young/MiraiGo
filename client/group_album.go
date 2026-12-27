@@ -30,9 +30,6 @@ type GroupAlbumUpload struct {
 	Count int               `json:"count"` // QQ 给出的总项数, 大于 Items 的长度时其余各项未能确定
 }
 
-// groupAlbumQua 是请求中自称的 QQ 版本. 页面从 User-Agent 读取它, 读不到时按 6.2.0 处理
-const groupAlbumQua = "V1_AND_SQ_8.9.50_3898_YYB_D"
-
 // groupAlbumMaxLists 限制为补齐一次上传而请求相册列表的次数. QQ 每次给出其后的 34 张左右, 混有其他上传时也够几百张
 const groupAlbumMaxLists = 24
 
@@ -120,7 +117,7 @@ func (c *QQClient) getGroupAlbumList(ctx context.Context, groupCode int64, album
 	query.Set("get_comment", "0")
 	query.Set("uin", fmt.Sprint(c.Uin))
 	query.Set("g_tk", fmt.Sprint(c.getGtk("qzone.qq.com")))
-	query.Set("qua", groupAlbumQua)
+	query.Set("qua", utils.WebViewQua)
 	query.Set("format", "json")
 	query.Set("inCharset", "utf-8")
 	query.Set("outCharset", "utf-8")
@@ -142,7 +139,7 @@ func (c *QQClient) getGroupAlbum(ctx context.Context, address string, ajax bool)
 		return nil, errors.New("group album: build request failed")
 	}
 	req.Header.Set("Cookie", c.getCookiesWithDomain("qzone.qq.com"))
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Mobile Safari/537.36 "+groupAlbumQua+" QQ/8.9.50.10650 NetType/WIFI")
+	req.Header.Set("User-Agent", utils.WebViewUserAgent)
 	if ajax {
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 	}

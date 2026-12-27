@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+
+	"github.com/Ovler-Young/MiraiGo/utils"
 )
 
 // session is ecdh session in oicq.
@@ -37,7 +39,9 @@ type pubKeyResp struct {
 
 // fetchPubKey 从服务器获取PubKey
 func (e *session) fetchPubKey(uin int64) {
-	resp, err := http.Get("https://keyrotate.qq.com/rotate_key?cipher_suite_ver=305&uin=" + strconv.FormatInt(uin, 10))
+	req, _ := http.NewRequest(http.MethodGet, "https://keyrotate.qq.com/rotate_key?cipher_suite_ver=305&uin="+strconv.FormatInt(uin, 10), nil)
+	req.Header.Set("User-Agent", utils.AppUserAgent)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return
 	}

@@ -190,7 +190,7 @@ func (c *QQClient) ImageOcr(img any) (*OcrResponse, error) {
 	switch e := img.(type) {
 	case *message.GroupImageElement:
 		url = e.Url
-		if b, err := utils.HTTPGetReadCloser(e.Url, ""); err == nil {
+		if b, err := utils.HTTPGetReadCloser(e.Url, utils.AppUserAgent, ""); err == nil {
 			if url, err = c.uploadOcrImage(b, e.Size, e.Md5); err != nil {
 				url = e.Url
 			}

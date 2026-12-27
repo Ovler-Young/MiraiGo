@@ -17,9 +17,18 @@ var Client = &http.Client{
 	},
 }
 
+// WebViewQua 是 QQ 内置网页视图自称的 QQ 版本. 网页从 User-Agent 读取它, 群相册读不到时按 6.2.0 处理
+const WebViewQua = "V1_AND_SQ_8.9.50_3898_YYB_D"
+
+// WebViewUserAgent 是 QQ 内置网页视图的 User-Agent, 用于请求 QQ 的网页
+const WebViewUserAgent = "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Mobile Safari/537.36 " + WebViewQua + " QQ/8.9.50.10650 NetType/WIFI"
+
+// AppUserAgent 是 QQ 客户端自身的 User-Agent, 用于网页以外的请求. 取自设备信息, 须在首个请求之前设置
+var AppUserAgent string
+
 // HttpGetBytes 带 cookie 的 GET 请求
-func HttpGetBytes(url, cookie string) ([]byte, error) {
-	body, err := HTTPGetReadCloser(url, cookie)
+func HttpGetBytes(url, userAgent, cookie string) ([]byte, error) {
+	body, err := HTTPGetReadCloser(url, userAgent, cookie)
 	if err != nil {
 		return nil, err
 	}
@@ -32,8 +41,7 @@ func HttpPostBytes(url string, data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header["User-Agent"] = []string{"QQ/8.2.0.1296 CFNetwork/1126"}
-	req.Header["Net-Type"] = []string{"Wifi"}
+	req.Header["User-Agent"] = []string{AppUserAgent}
 	resp, err := Client.Do(req)
 	if err != nil {
 		return nil, err
@@ -53,7 +61,7 @@ func HttpPostBytes(url string, data []byte) ([]byte, error) {
 	return body, nil
 }
 
-func HttpPostBytesWithCookie(url string, data []byte, cookie string, contentType ...string) ([]byte, error) {
+func HttpPostBytesWithCookie(url, userAgent string, data []byte, cookie string, contentType ...string) ([]byte, error) {
 	t := "application/json"
 	if len(contentType) > 0 {
 		t = contentType[0]
@@ -62,7 +70,7 @@ func HttpPostBytesWithCookie(url string, data []byte, cookie string, contentType
 	if err != nil {
 		return nil, err
 	}
-	req.Header["User-Agent"] = []string{"Dalvik/2.1.0 (Linux; U; Android 7.1.2; PCRT00 Build/N2G48H)"}
+	req.Header["User-Agent"] = []string{userAgent}
 	req.Header["Content-Type"] = []string{t}
 	if cookie != "" {
 		req.Header["Cookie"] = []string{cookie}
@@ -115,13 +123,12 @@ func (g *gzipCloser) Close() error {
 }
 
 // HTTPGetReadCloser 从 Http url 获取 io.ReadCloser
-func HTTPGetReadCloser(url string, cookie string) (io.ReadCloser, error) {
+func HTTPGetReadCloser(url, userAgent, cookie string) (io.ReadCloser, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header["User-Agent"] = []string{"QQ/8.2.0.1296 CFNetwork/1126"}
-	req.Header["Net-Type"] = []string{"Wifi"}
+	req.Header["User-Agent"] = []string{userAgent}
 	if cookie != "" {
 		req.Header["Cookie"] = []string{cookie}
 	}

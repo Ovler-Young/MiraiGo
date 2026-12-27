@@ -29,6 +29,7 @@ func (c *QQClient) GetQzoneFeeds(attachInfo string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("qzone: build request failed")
 	}
+	req.Header.Set("User-Agent", utils.WebViewUserAgent)
 	req.Header.Set("Cookie", c.getCookiesWithDomain("qzone.qq.com"))
 	resp, err := utils.Client.Do(req)
 	if err != nil {

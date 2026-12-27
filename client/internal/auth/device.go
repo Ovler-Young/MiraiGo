@@ -5,11 +5,13 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"strings"
 
 	"github.com/pkg/errors"
 
 	"github.com/Ovler-Young/MiraiGo/client/pb"
 	"github.com/Ovler-Young/MiraiGo/internal/proto"
+	"github.com/Ovler-Young/MiraiGo/utils"
 )
 
 type OSVersion struct {
@@ -151,8 +153,19 @@ func (info *Device) ReadJson(d []byte) error {
 
 	info.GenNewGuid()
 	info.GenNewTgtgtKey()
+	utils.AppUserAgent = info.UserAgent()
 	info.RequestQImei() // 应该可以缓存, 理论上同一设备每次请求都是一样的
 	return nil
+}
+
+// UserAgent 返回该设备上未自行设置 User-Agent 的 Android 应用所发送的值.
+// Build 后的版本号取自 FingerPrint: brand/product/device:release/id/incremental:type/tags
+func (info *Device) UserAgent() string {
+	ua := "Dalvik/2.1.0 (Linux; U; Android " + string(info.Version.Release) + "; " + string(info.Model)
+	if parts := strings.Split(string(info.FingerPrint), "/"); len(parts) > 3 {
+		ua += " Build/" + parts[3]
+	}
+	return ua + ")"
 }
 
 func (info *Device) GenNewGuid() {
