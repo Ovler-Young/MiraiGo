@@ -567,12 +567,18 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 				url += downloadPath + "/0?term=3"
 			}
 
+			bizType := UnknownBizType
+			if img.PbReserve != nil {
+				bizType = receivedBizType(img.PbReserve.ImageBizType.Unwrap(), img.PbReserve.TextSummary.Unwrap())
+			}
+
 			if !newImg {
 				res = append(res, &FriendImageElement{
-					ImageId: img.FilePath.Unwrap(),
-					Size:    img.FileLen.Unwrap(),
-					Url:     url,
-					Md5:     img.PicMd5,
+					ImageId:      img.FilePath.Unwrap(),
+					ImageBizType: bizType,
+					Size:         img.FileLen.Unwrap(),
+					Url:          url,
+					Md5:          img.PicMd5,
 				})
 			}
 		}
@@ -710,12 +716,7 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 			if len(elem.CustomFace.PbReserve) != 0 {
 				attr := new(msg.ResvAttr)
 				if proto.Unmarshal(elem.CustomFace.PbReserve, attr) == nil {
-					bizType = ImageBizType(attr.ImageBizType.Unwrap())
-					// Stickers sent from newer QQ clients leave the biz type at 0
-					// and only carry the sticker summary.
-					if bizType == UnknownBizType && attr.TextSummary.Unwrap() == "[动画表情]" {
-						bizType = CustomFaceImage
-					}
+					bizType = receivedBizType(attr.ImageBizType.Unwrap(), attr.TextSummary.Unwrap())
 				}
 			}
 			if newImg {
@@ -739,6 +740,15 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 		}
 	}
 	return res
+}
+
+// receivedBizType is the biz type of a received picture. Stickers sent from newer QQ clients
+// leave it at 0 and only carry the sticker summary.
+func receivedBizType(bizType uint32, summary string) ImageBizType {
+	if bizType == 0 && summary == stickerSummary {
+		return CustomFaceImage
+	}
+	return ImageBizType(bizType)
 }
 
 func ToReadableString(m []IMessageElement) string {

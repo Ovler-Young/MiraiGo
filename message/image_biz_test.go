@@ -130,6 +130,34 @@ func TestParseMessageElemsCustomFaceSummary(t *testing.T) {
 	}
 }
 
+func TestParseMessageElemsNotOnlineImageBizType(t *testing.T) {
+	reserve := func(bizType uint32, summary string) *msg.NotOnlineImage_PbReserve {
+		return &msg.NotOnlineImage_PbReserve{ImageBizType: proto.Some(bizType), TextSummary: proto.Some(summary)}
+	}
+	tests := []struct {
+		name    string
+		reserve *msg.NotOnlineImage_PbReserve
+		want    ImageBizType
+	}{
+		{"biz type", reserve(1, ""), CustomFaceImage},
+		{"sticker summary", reserve(0, "[动画表情]"), CustomFaceImage},
+		{"biz type kept", reserve(7, "[动画表情]"), StickerImage},
+		{"no mark", &msg.NotOnlineImage_PbReserve{Url: proto.Some("&rkey=k")}, UnknownBizType},
+		{"no reserve data", nil, UnknownBizType},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := ParseMessageElems([]*msg.Elem{{NotOnlineImage: &msg.NotOnlineImage{PbReserve: tt.reserve}}})
+			if len(res) != 1 {
+				t.Fatalf("got %d elements, want 1", len(res))
+			}
+			if got := res[0].(*FriendImageElement).ImageBizType; got != tt.want {
+				t.Errorf("ImageBizType = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseMessageElemsPathlessOrigUrl(t *testing.T) {
 	// some stored or re-delivered messages carry only the rkey query as OrigUrl
 	const pathless = "&rkey=k&spec=0"
