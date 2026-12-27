@@ -13,6 +13,7 @@ import (
 	"github.com/Ovler-Young/MiraiGo/client/pb"
 	"github.com/Ovler-Young/MiraiGo/client/pb/msg"
 	"github.com/Ovler-Young/MiraiGo/internal/proto"
+	"github.com/Ovler-Young/MiraiGo/message"
 )
 
 type (
@@ -25,6 +26,19 @@ type (
 		client *QQClient
 	}
 	TempSessionSource int
+
+	// OfflinePrivateMessage is a friend message that the server handed over at
+	// login instead of pushing it. The server also hands over old messages, so
+	// the receiver has to tell the new ones by Sender, Id, InternalId and Time.
+	OfflinePrivateMessage struct {
+		Sender     int64
+		Target     int64
+		Id         int32
+		InternalId int32
+		Time       int32
+		// Parse reads the content. It may ask the server for the link of a voice.
+		Parse func() *message.PrivateMessage
+	}
 )
 
 const (
@@ -58,10 +72,12 @@ func (c *QQClient) c2cMessageSyncProcessor(rsp *msg.GetMessageResponse, info net
 				MsgUid:  pMsg.Head.MsgUid.Unwrap(),
 			}
 			delItems = append(delItems, delItem)
-			if pMsg.Head.ToUin.Unwrap() != c.Uin {
+			// at login also messages sent from or read on another device
+			offline := info.Bool("init")
+			if !offline && pMsg.Head.ToUin.Unwrap() != c.Uin {
 				continue
 			}
-			if (int64(pairMsg.LastReadTime.Unwrap()) & 4294967295) > int64(pMsg.Head.MsgTime.Unwrap()) {
+			if !offline && (int64(pairMsg.LastReadTime.Unwrap())&4294967295) > int64(pMsg.Head.MsgTime.Unwrap()) {
 				continue
 			}
 			c.commMsgProcessor(pMsg, info)
@@ -84,25 +100,31 @@ func (c *QQClient) commMsgProcessor(pMsg *msg.Message, info network.RequestParam
 		return
 	}
 	c.msgSvcCache.Add(strKey, unit{}, time.Hour)
+	offline := info.Bool("init")
 	if c.lastC2CMsgTime > int64(pMsg.Head.MsgTime.Unwrap()) && (c.lastC2CMsgTime-int64(pMsg.Head.MsgTime.Unwrap())) > 60*10 {
-		c.debug("c2c msg filtered by time. lastMsgTime: %v  msgTime: %v", c.lastC2CMsgTime, pMsg.Head.MsgTime.Unwrap())
+		if !offline {
+			c.debug("c2c msg filtered by time. lastMsgTime: %v  msgTime: %v", c.lastC2CMsgTime, pMsg.Head.MsgTime.Unwrap())
+			return
+		}
+	} else {
+		c.lastC2CMsgTime = int64(pMsg.Head.MsgTime.Unwrap())
+	}
+	decoder, typ := peekC2CDecoder(pMsg.Head.MsgType.Unwrap())
+	if offline && typ != privateMsgDecoders {
 		return
 	}
-	c.lastC2CMsgTime = int64(pMsg.Head.MsgTime.Unwrap())
-	if info.Bool("init") {
-		return
-	}
-	if decoder, _ := peekC2CDecoder(pMsg.Head.MsgType.Unwrap()); decoder != nil {
+	if decoder != nil {
 		decoder(c, pMsg, info)
 	} else {
 		c.debug("unknown msg type on c2c processor: %v - %v", pMsg.Head.MsgType.Unwrap(), pMsg.Head.C2CCmd.Unwrap())
 	}
 }
 
-func privateMessageDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestParams) {
+func privateMessageDecoder(c *QQClient, pMsg *msg.Message, info network.RequestParams) {
+	offline := info.Bool("init")
 	switch pMsg.Head.C2CCmd.Unwrap() {
 	case 11, 175: // friend msg
-		if pMsg.Head.FromUin.Unwrap() == c.Uin {
+		if !offline && pMsg.Head.FromUin.Unwrap() == c.Uin {
 			for {
 				frdSeq := c.friendSeq.Load()
 				if frdSeq < pMsg.Head.MsgSeq.Unwrap() {
@@ -114,7 +136,7 @@ func privateMessageDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestPara
 				}
 			}
 		}
-		if pMsg.Body.RichText == nil || pMsg.Body.RichText.Elems == nil {
+		if pMsg.Body == nil || pMsg.Body.RichText == nil || pMsg.Body.RichText.Elems == nil {
 			return
 		}
 
@@ -131,6 +153,10 @@ func privateMessageDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestPara
 			pMsg = builder.build()
 		}
 
+		if offline {
+			c.dispatchOfflinePrivateMessage(pMsg)
+			return
+		}
 		if pMsg.Head.FromUin.Unwrap() == c.Uin {
 			c.SelfPrivateMessageEvent.dispatch(c, c.parsePrivateMessage(pMsg))
 			return
@@ -141,7 +167,21 @@ func privateMessageDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestPara
 	}
 }
 
-func privatePttDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestParams) {
+func (c *QQClient) dispatchOfflinePrivateMessage(pMsg *msg.Message) {
+	m := &OfflinePrivateMessage{
+		Sender: pMsg.Head.FromUin.Unwrap(),
+		Target: pMsg.Head.ToUin.Unwrap(),
+		Id:     pMsg.Head.MsgSeq.Unwrap(),
+		Time:   pMsg.Head.MsgTime.Unwrap(),
+		Parse:  func() *message.PrivateMessage { return c.parsePrivateMessage(pMsg) },
+	}
+	if attr := pMsg.Body.RichText.Attr; attr != nil {
+		m.InternalId = attr.Random.Unwrap()
+	}
+	c.OfflinePrivateMessageEvent.dispatch(c, m)
+}
+
+func privatePttDecoder(c *QQClient, pMsg *msg.Message, info network.RequestParams) {
 	if pMsg.Body == nil || pMsg.Body.RichText == nil || pMsg.Body.RichText.Ptt == nil {
 		return
 	}
@@ -149,11 +189,15 @@ func privatePttDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestParams) 
 	// 	m := binary.NewReader(pMsg.Body.RichText.Ptt.Reserve[1:]).ReadTlvMap(1)
 	// 	T3 -> timestamp T8 -> voiceType T9 -> voiceLength T10 -> PbReserveStruct
 	//}
+	if info.Bool("init") {
+		c.dispatchOfflinePrivateMessage(pMsg)
+		return
+	}
 	c.PrivateMessageEvent.dispatch(c, c.parsePrivateMessage(pMsg))
 }
 
-func tempSessionDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestParams) {
-	if pMsg.Head.C2CTmpMsgHead == nil || pMsg.Body == nil {
+func tempSessionDecoder(c *QQClient, pMsg *msg.Message, info network.RequestParams) {
+	if info.Bool("init") || pMsg.Head.C2CTmpMsgHead == nil || pMsg.Body == nil {
 		return
 	}
 	if (pMsg.Head.MsgType.Unwrap() == 529 && pMsg.Head.C2CCmd.Unwrap() == 6) || pMsg.Body.RichText != nil {

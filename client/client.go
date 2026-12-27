@@ -82,6 +82,7 @@ type QQClient struct {
 	// event handles
 	eventHandlers                     eventHandlers
 	PrivateMessageEvent               EventHandle[*message.PrivateMessage]
+	OfflinePrivateMessageEvent        EventHandle[*OfflinePrivateMessage]
 	TempMessageEvent                  EventHandle[*TempMessageEvent]
 	GroupMessageEvent                 EventHandle[*message.GroupMessage]
 	SelfPrivateMessageEvent           EventHandle[*message.PrivateMessage]
