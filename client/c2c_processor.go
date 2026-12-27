@@ -27,9 +27,9 @@ type (
 	}
 	TempSessionSource int
 
-	// OfflinePrivateMessage is a friend message that the server handed over at
-	// login instead of pushing it. The server also hands over old messages, so
-	// the receiver has to tell the new ones by Sender, Id, InternalId and Time.
+	// OfflinePrivateMessage is a friend message that was sent before the login
+	// was done and waited at the server. The server also hands over old messages,
+	// so the receiver has to tell the new ones by Sender, Id, InternalId and Time.
 	OfflinePrivateMessage struct {
 		Sender     int64
 		Target     int64
@@ -72,8 +72,8 @@ func (c *QQClient) c2cMessageSyncProcessor(rsp *msg.GetMessageResponse, info net
 				MsgUid:  pMsg.Head.MsgUid.Unwrap(),
 			}
 			delItems = append(delItems, delItem)
-			// at login also messages sent from or read on another device
-			offline := info.Bool("init")
+			// of the ones that waited also those sent from or read on another device
+			offline := c.isOffline(pMsg)
 			if !offline && pMsg.Head.ToUin.Unwrap() != c.Uin {
 				continue
 			}
@@ -93,6 +93,17 @@ func (c *QQClient) c2cMessageSyncProcessor(rsp *msg.GetMessageResponse, info net
 	}
 }
 
+// isOffline reports whether pMsg is a friend message or a voice that was sent
+// before the login was done. The login answer is not the only one with such
+// messages: during the login the client also asks when a new message is
+// announced, and it repeats a request that takes too long.
+func (c *QQClient) isOffline(pMsg *msg.Message) bool {
+	msgType := pMsg.Head.MsgType.Unwrap()
+	_, typ := peekC2CDecoder(msgType)
+	return typ == privateMsgDecoders && msgType != 140 && msgType != 141 && // temporary sessions
+		int64(pMsg.Head.MsgTime.Unwrap()) < c.loginTime.Load()
+}
+
 func (c *QQClient) commMsgProcessor(pMsg *msg.Message, info network.RequestParams) {
 	strKey := fmt.Sprintf("%d%d%d%d", pMsg.Head.FromUin.Unwrap(), pMsg.Head.ToUin.Unwrap(), pMsg.Head.MsgSeq.Unwrap(), pMsg.Head.MsgUid.Unwrap())
 	if _, ok := c.msgSvcCache.GetAndUpdate(strKey, time.Hour); ok {
@@ -100,9 +111,8 @@ func (c *QQClient) commMsgProcessor(pMsg *msg.Message, info network.RequestParam
 		return
 	}
 	c.msgSvcCache.Add(strKey, unit{}, time.Hour)
-	offline := info.Bool("init")
 	if c.lastC2CMsgTime > int64(pMsg.Head.MsgTime.Unwrap()) && (c.lastC2CMsgTime-int64(pMsg.Head.MsgTime.Unwrap())) > 60*10 {
-		if !offline {
+		if !c.isOffline(pMsg) {
 			c.debug("c2c msg filtered by time. lastMsgTime: %v  msgTime: %v", c.lastC2CMsgTime, pMsg.Head.MsgTime.Unwrap())
 			return
 		}
@@ -110,7 +120,7 @@ func (c *QQClient) commMsgProcessor(pMsg *msg.Message, info network.RequestParam
 		c.lastC2CMsgTime = int64(pMsg.Head.MsgTime.Unwrap())
 	}
 	decoder, typ := peekC2CDecoder(pMsg.Head.MsgType.Unwrap())
-	if offline && typ != privateMsgDecoders {
+	if info.Bool("init") && typ != privateMsgDecoders {
 		return
 	}
 	if decoder != nil {
@@ -120,8 +130,8 @@ func (c *QQClient) commMsgProcessor(pMsg *msg.Message, info network.RequestParam
 	}
 }
 
-func privateMessageDecoder(c *QQClient, pMsg *msg.Message, info network.RequestParams) {
-	offline := info.Bool("init")
+func privateMessageDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestParams) {
+	offline := c.isOffline(pMsg)
 	switch pMsg.Head.C2CCmd.Unwrap() {
 	case 11, 175: // friend msg
 		if !offline && pMsg.Head.FromUin.Unwrap() == c.Uin {
@@ -181,7 +191,7 @@ func (c *QQClient) dispatchOfflinePrivateMessage(pMsg *msg.Message) {
 	c.OfflinePrivateMessageEvent.dispatch(c, m)
 }
 
-func privatePttDecoder(c *QQClient, pMsg *msg.Message, info network.RequestParams) {
+func privatePttDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestParams) {
 	if pMsg.Body == nil || pMsg.Body.RichText == nil || pMsg.Body.RichText.Ptt == nil {
 		return
 	}
@@ -189,7 +199,7 @@ func privatePttDecoder(c *QQClient, pMsg *msg.Message, info network.RequestParam
 	// 	m := binary.NewReader(pMsg.Body.RichText.Ptt.Reserve[1:]).ReadTlvMap(1)
 	// 	T3 -> timestamp T8 -> voiceType T9 -> voiceLength T10 -> PbReserveStruct
 	//}
-	if info.Bool("init") {
+	if c.isOffline(pMsg) {
 		c.dispatchOfflinePrivateMessage(pMsg)
 		return
 	}
