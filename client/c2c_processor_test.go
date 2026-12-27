@@ -2,6 +2,8 @@ package client
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,4 +109,30 @@ func TestLoginAnswer(t *testing.T) {
 		entry(141, 11, friend, self, 6, now-3600),
 	)
 	assert.Equal(t, []int32{5, 99}, live)
+}
+
+func TestMessageInTwoAnswersAtOnce(t *testing.T) {
+	c := NewClientEmpty()
+	var got atomic.Int32
+	c.PrivateMessageEvent.Subscribe(func(*QQClient, *message.PrivateMessage) { got.Add(1) })
+	const messages = 500
+	for i := int32(1); i <= messages; i++ {
+		m := &msg.Message{
+			Head: &msg.MessageHead{FromUin: proto.Some(int64(voiceTestSender)), MsgType: proto.Some(int32(166)), C2CCmd: proto.Some(int32(11)), MsgSeq: proto.Some(i)},
+			Body: &msg.MessageBody{RichText: &msg.RichText{Elems: []*msg.Elem{{}}}},
+		}
+		var answers sync.WaitGroup
+		start := make(chan struct{})
+		for n := 0; n < 4; n++ {
+			answers.Add(1)
+			go func() {
+				defer answers.Done()
+				<-start
+				c.commMsgProcessor(m, nil)
+			}()
+		}
+		close(start)
+		answers.Wait()
+	}
+	assert.EqualValues(t, messages, got.Load())
 }

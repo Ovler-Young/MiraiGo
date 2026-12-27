@@ -114,6 +114,7 @@ type QQClient struct {
 
 	// message state
 	msgSvcCache            *utils.Cache[unit]
+	msgSvcLock             sync.Mutex
 	lastC2CMsgTime         int64
 	loginTime              atomic.Int64 // when the last login was done, math.MaxInt64 during a login
 	transCache             *utils.Cache[unit]

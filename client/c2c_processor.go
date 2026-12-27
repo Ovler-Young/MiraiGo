@@ -106,11 +106,16 @@ func (c *QQClient) isOffline(pMsg *msg.Message) bool {
 
 func (c *QQClient) commMsgProcessor(pMsg *msg.Message, info network.RequestParams) {
 	strKey := fmt.Sprintf("%d%d%d%d", pMsg.Head.FromUin.Unwrap(), pMsg.Head.ToUin.Unwrap(), pMsg.Head.MsgSeq.Unwrap(), pMsg.Head.MsgUid.Unwrap())
-	if _, ok := c.msgSvcCache.GetAndUpdate(strKey, time.Hour); ok {
+	c.msgSvcLock.Lock() // another answer may bring the same message right now
+	_, known := c.msgSvcCache.GetAndUpdate(strKey, time.Hour)
+	if !known {
+		c.msgSvcCache.Add(strKey, unit{}, time.Hour)
+	}
+	c.msgSvcLock.Unlock()
+	if known {
 		c.debug("c2c msg %v already exists in cache. skip.", pMsg.Head.MsgUid.Unwrap())
 		return
 	}
-	c.msgSvcCache.Add(strKey, unit{}, time.Hour)
 	if c.lastC2CMsgTime > int64(pMsg.Head.MsgTime.Unwrap()) && (c.lastC2CMsgTime-int64(pMsg.Head.MsgTime.Unwrap())) > 60*10 {
 		if !c.isOffline(pMsg) {
 			c.debug("c2c msg filtered by time. lastMsgTime: %v  msgTime: %v", c.lastC2CMsgTime, pMsg.Head.MsgTime.Unwrap())
