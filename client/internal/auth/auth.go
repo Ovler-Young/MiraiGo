@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sync"
 
 	"github.com/pkg/errors"
 )
@@ -201,6 +202,9 @@ func (i ProtocolType) Version() *AppVersion {
 }
 
 type SigInfo struct {
+	// held while a login replaces the keys below, which can happen online
+	sync.RWMutex
+
 	LoginBitmap uint64
 	TGT         []byte
 	TGTKey      []byte
@@ -214,6 +218,7 @@ type SigInfo struct {
 	SKeyExpiredTime int64
 	D2              []byte
 	D2Key           []byte
+	OldD2Key        []byte // before the last login, for packets that were still on their way
 	DeviceToken     []byte
 
 	PsKeyMap    map[string][]byte

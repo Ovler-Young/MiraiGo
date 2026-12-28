@@ -73,6 +73,8 @@ type QQClient struct {
 	sig            *auth.SigInfo
 	highwaySession *highway.Session
 	ntRKeys        ntRKeyCache
+	zone           atomic.Pointer[zoneLogin]
+	renewLock      sync.Mutex
 	// pwdFlag        bool
 	// timeDiff       int64
 
@@ -103,6 +105,7 @@ type QQClient struct {
 	NewFriendEvent                    EventHandle[*NewFriendEvent]
 	NewFriendRequestEvent             EventHandle[*NewFriendRequest]
 	DisconnectedEvent                 EventHandle[*ClientDisconnectedEvent]
+	LoginRenewedEvent                 EventHandle[*LoginRenewedEvent]
 	GroupNotifyEvent                  EventHandle[INotifyEvent]
 	FriendNotifyEvent                 EventHandle[INotifyEvent]
 	MemberSpecialTitleUpdatedEvent    EventHandle[*MemberSpecialTitleUpdatedEvent]
@@ -207,6 +210,7 @@ func NewClientMd5(uin int64, passwordMd5 [16]byte) *QQClient {
 
 	cli.transport = &network.Transport{Sig: cli.sig}
 	cli.oicq = oicq.NewCodec(cli.Uin)
+	cli.zone.Store(&zoneLogin{since: time.Now()})
 	{ // init atomic values
 		cli.SequenceId.Store(int32(rand.Intn(100000)))
 		cli.requestPacketRequestID.Store(1921334513)
@@ -275,6 +279,7 @@ func (c *QQClient) TokenLogin(token []byte) error {
 	{
 		r := binary.NewReader(token)
 		c.Uin = r.ReadInt64()
+		c.sig.Lock()
 		c.sig.D2 = r.ReadBytesShort()
 		c.sig.D2Key = r.ReadBytesShort()
 		c.sig.TGT = r.ReadBytesShort()
@@ -285,12 +290,65 @@ func (c *QQClient) TokenLogin(token []byte) error {
 		c.sig.OutPacketSessionID = r.ReadBytesShort()
 		// SystemDeviceInfo.TgtgtKey = r.ReadBytesShort()
 		c.Device().TgtgtKey = r.ReadBytesShort()
+		c.sig.Unlock()
 	}
-	_, err = c.sendAndWait(c.buildRequestChangeSigPacket(true))
+	take, err := c.exchangeLogin()
 	if err != nil {
 		return err
 	}
+	take()
 	return c.init(true)
+}
+
+// exchangeLogin asks QQ for new keys with the present ones. They replace the present ones when take is called.
+func (c *QQClient) exchangeLogin() (take func(), err error) {
+	rsp, err := c.sendAndWait(c.buildRequestChangeSigPacket(true))
+	if err != nil {
+		return nil, err
+	}
+	take, ok := rsp.(func())
+	if !ok {
+		return nil, errors.New("unexpected answer to the key exchange")
+	}
+	return take, nil
+}
+
+// RenewLogin gets new keys for the login while online and registers again with them.
+// changed tells whether QQ gave another key for Zone. After an error the login is as before.
+func (c *QQClient) RenewLogin() (changed bool, err error) {
+	c.renewLock.Lock()
+	defer c.renewLock.Unlock()
+	return c.renewLogin()
+}
+
+func (c *QQClient) renewLogin() (changed bool, err error) {
+	defer func() {
+		if err != nil {
+			c.warning("login not renewed: %v", err)
+		}
+	}()
+	if !c.Online.Load() {
+		return false, errors.New("not online")
+	}
+	take, err := c.exchangeLogin()
+	if err != nil {
+		return false, err
+	}
+	if !c.Online.Load() { // the next login gets keys of its own
+		return false, errors.New("connection lost")
+	}
+	old := c.zone.Load()
+	c.transport.KeyChange.Lock()
+	defer c.transport.KeyChange.Unlock()
+	take()
+	changed = c.zone.Load().changed
+	c.info("login renewed after %v and %d requests to Zone, key for Zone changed: %s", time.Since(old.since).Round(time.Second),
+		old.requests.Load(), map[bool]string{true: "yes", false: "no"}[changed])
+	c.LoginRenewedEvent.dispatch(c, &LoginRenewedEvent{Token: c.GenToken()})
+	if err := c.registerClient(); err != nil { // the heartbeat registers again
+		c.warning("register with the renewed login failed: %v", err)
+	}
+	return changed, nil
 }
 
 func (c *QQClient) FetchQRCode() (*QRCodeLoginResponse, error) {
@@ -427,6 +485,8 @@ func (c *QQClient) init(tokenLogin bool) error {
 }
 
 func (c *QQClient) GenToken() []byte {
+	c.sig.RLock()
+	defer c.sig.RUnlock()
 	return binary.NewWriterF(func(w *binary.Writer) {
 		w.WriteUInt64(uint64(c.Uin))
 		w.WriteBytesShort(c.sig.D2)
@@ -677,11 +737,23 @@ func (c *QQClient) SolveFriendRequest(req *NewFriendRequest, accept bool) {
 }
 
 func (c *QQClient) getSKey() string {
-	if c.sig.SKeyExpiredTime < time.Now().Unix() && len(c.sig.G) > 0 {
+	c.sig.RLock()
+	expired := c.sig.SKeyExpiredTime < time.Now().Unix() && len(c.sig.G) > 0
+	c.sig.RUnlock()
+	if expired {
 		c.debug("skey expired. refresh...")
 		_, _ = c.sendAndWait(c.buildRequestTgtgtNopicsigPacket())
 	}
+	c.sig.RLock()
+	defer c.sig.RUnlock()
 	return string(c.sig.SKey)
+}
+
+func (c *QQClient) psKey(domain string) ([]byte, bool) {
+	c.sig.RLock()
+	defer c.sig.RUnlock()
+	key, ok := c.sig.PsKeyMap[domain]
+	return key, ok
 }
 
 func (c *QQClient) getCookies() string {
@@ -691,7 +763,7 @@ func (c *QQClient) getCookies() string {
 func (c *QQClient) getCookiesWithDomain(domain string) string {
 	cookie := c.getCookies()
 
-	if psKey, ok := c.sig.PsKeyMap[domain]; ok {
+	if psKey, ok := c.psKey(domain); ok {
 		return fmt.Sprintf("%s p_uin=o%d; p_skey=%s;", cookie, c.Uin, psKey)
 	} else {
 		return cookie

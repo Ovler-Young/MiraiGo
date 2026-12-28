@@ -46,6 +46,7 @@ func readAlbumUploadLogged(t *testing.T, answer roundTrip) (upload *GroupAlbumUp
 	})
 	log := &albumLog{}
 	c := &QQClient{Uin: 10000, logger: log, sig: &auth.SigInfo{SKey: []byte("SECRET1"), PsKeyMap: map[string][]byte{"qzone.qq.com": []byte("SECRET2")}}}
+	c.zone.Store(&zoneLogin{})
 	upload, err = c.GetGroupAlbumUpload(123456, "V0album", "2147483669")
 	if err != nil {
 		assert.Nil(t, upload)

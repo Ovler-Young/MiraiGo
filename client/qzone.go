@@ -7,24 +7,124 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/tidwall/gjson"
 
 	"github.com/Ovler-Young/MiraiGo/utils"
 )
 
+// zoneLogin 记录一次登录之后 QQ 空间请求的情况
+type zoneLogin struct {
+	since    time.Time
+	changed  bool         // 这次登录得到的 p_skey 与之前的不同
+	renewAt  atomic.Int64 // QQ 要求更新 p_skey 的时间, 0 为没有给出
+	requests atomic.Int64
+	refused  atomic.Bool // 更新登录之后仍被拒绝, 下次登录之前不再请求
+}
+
+// zoneRefusal 为 QQ 空间不接受登录时给出的 code
+type zoneRefusal int64
+
+func (r zoneRefusal) Error() string {
+	return fmt.Sprintf("refused with code %d", int64(r))
+}
+
+// hasZoneKey 返回是否有 QQ 空间的登录凭据, 到了 QQ 要求的时间时先更新登录
+func (c *QQClient) hasZoneKey() bool {
+	if _, ok := c.psKey("qzone.qq.com"); !ok {
+		return false
+	}
+	login := c.zone.Load()
+	if at := login.renewAt.Load(); at != 0 && time.Now().Unix() >= at && login.renewAt.CompareAndSwap(at, 0) {
+		c.renewZoneLogin(login, nil)
+	}
+	return true
+}
+
+// renewZoneLogin 更新登录并返回现在的登录, old 已被别的请求更新过时不再更新.
+// refusal 不为 nil 时 old 已被拒绝, 这时没有得到新的 p_skey 就不再请求
+func (c *QQClient) renewZoneLogin(old *zoneLogin, refusal error) *zoneLogin {
+	c.renewLock.Lock()
+	defer c.renewLock.Unlock()
+	if c.zone.Load() != old || old.refused.Load() || !c.Online.Load() {
+		return c.zone.Load()
+	}
+	if refusal != nil {
+		c.warning("%v, renewing the login", refusal)
+	}
+	_, _ = c.renewLogin() // 错误已记入日志
+	login := c.zone.Load()
+	if refusal != nil && (login == old || !login.changed) && c.Online.Load() {
+		login.refused.Store(true)
+		c.warning("no other key for Zone, no more requests to it before the next login")
+	}
+	return login
+}
+
+// askZone 用 ask 请求 QQ 空间. 登录被拒绝时更新登录, 同时被拒绝的请求只更新一次, 然后各自以新的时限再请求一次.
+// 更新登录之后仍被拒绝时, 下次登录之前不再请求, 直接返回同样的拒绝.
+func (c *QQClient) askZone(ctx context.Context, name string, ask func(context.Context) error) error {
+	login := c.zone.Load()
+	if login.refused.Load() {
+		return fmt.Errorf("%s: %w", name, zoneRefusal(-3000))
+	}
+	login.requests.Add(1)
+	err := ask(ctx)
+	var refusal zoneRefusal
+	if !errors.As(err, &refusal) {
+		return err
+	}
+	next := c.renewZoneLogin(login, err)
+	if next == login || next.refused.Load() {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	next.requests.Add(1)
+	if err = ask(ctx); errors.As(err, &refusal) {
+		next.refused.Store(true)
+		c.warning("%v with the renewed login too, no more requests to Zone before the next login", err)
+	}
+	return err
+}
+
 // GetQzoneFeeds 读取一页 QQ 空间好友动态, attachInfo 为上一页返回的游标, 首页传空字符串.
-// 返回接口的原始响应体. 请求 URL 含登录凭据, 因此所有错误都不携带 URL.
+// 返回接口的原始响应体, 登录被拒绝时也是. 请求 URL 含登录凭据, 因此所有错误都不携带 URL.
 func (c *QQClient) GetQzoneFeeds(attachInfo string) ([]byte, error) {
-	if _, ok := c.sig.PsKeyMap["qzone.qq.com"]; !ok {
+	if !c.hasZoneKey() {
 		return nil, errors.New("qzone: no qzone.qq.com login key")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	body := []byte(`{"code":-3000,"message":"Zone refused the login before, not asked again"}`)
+	err := c.askZone(ctx, "qzone", func(ctx context.Context) error {
+		answer, err := c.getQzoneFeeds(ctx, attachInfo)
+		if err != nil {
+			return err
+		}
+		body = answer
+		code := gjson.GetBytes(body, "code").Int()
+		if code == -3000 || strings.Contains(gjson.GetBytes(body, "message").String(), "登录") {
+			return fmt.Errorf("qzone: %w", zoneRefusal(code))
+		}
+		return nil
+	})
+	var refusal zoneRefusal
+	if err != nil && !errors.As(err, &refusal) {
+		return nil, err
+	}
+	return body, nil
+}
+
+func (c *QQClient) getQzoneFeeds(ctx context.Context, attachInfo string) ([]byte, error) {
 	query := url.Values{}
 	query.Set("g_tk", fmt.Sprint(c.getGtk("qzone.qq.com")))
 	query.Set("attach_info", attachInfo)
 	query.Set("count", "10")
 	query.Set("uin", fmt.Sprint(c.Uin))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://h5.qzone.qq.com/webapp/json/mqzone_feeds/getActiveFeeds?"+query.Encode(), nil)
 	if err != nil {
 		return nil, errors.New("qzone: build request failed")

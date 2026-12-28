@@ -168,6 +168,12 @@ type (
 		Message string
 	}
 
+	// LoginRenewedEvent comes when the login got new keys while online, before the client registers with them.
+	// Other packets wait until then, so a handler must not send any.
+	LoginRenewedEvent struct {
+		Token []byte // for TokenLogin
+	}
+
 	NewFriendRequest struct {
 		RequestId     int64
 		Message       string

@@ -3,6 +3,7 @@ package network
 import (
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/Ovler-Young/MiraiGo/binary"
 	"github.com/Ovler-Young/MiraiGo/client/internal/auth"
@@ -17,6 +18,10 @@ type Transport struct {
 	Sig     *auth.SigInfo
 	Version *auth.AppVersion
 	Device  *auth.Device
+
+	// KeyChange is held from the change of the D2Key until the server has got the new D2 with a registration.
+	// It cannot read packets that come without the D2 before that, so they wait.
+	KeyChange sync.RWMutex
 
 	// connection
 	// conn *TCPClient
@@ -112,14 +117,13 @@ wtlogin_device.login
 wtlogin_device.tran_sim_emp
 `
 
-func (t *Transport) packBody(req *Request, w *binary.Writer) {
+func (t *Transport) packBody(req *Request, w *binary.Writer, tgt, ksid, secSign []byte) {
 	pos := w.FillUInt32()
 	if req.Type == RequestTypeLogin {
 		w.WriteUInt32(uint32(req.SequenceID))
 		w.WriteUInt32(t.Version.AppId)
 		w.WriteUInt32(t.Version.SubAppId)
 		w.Write([]byte{0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00})
-		tgt := t.Sig.TGT
 		if len(tgt) == 0 || len(tgt) == 4 {
 			w.WriteUInt32(0x04)
 		} else {
@@ -134,11 +138,10 @@ func (t *Transport) packBody(req *Request, w *binary.Writer) {
 		w.WriteString((*t.Device).IMEI)
 		w.WriteUInt32(0x04)
 
-		w.WriteUInt16(uint16(len(t.Sig.Ksid)) + 2)
-		w.Write(t.Sig.Ksid)
+		w.WriteUInt16(uint16(len(ksid)) + 2)
+		w.Write(ksid)
 	}
-	if strings.Contains(WhiteListCommands, req.CommandName) {
-		secSign := t.PackSecSign(req)
+	if secSign != nil {
 		w.WriteUInt32(uint32(len(secSign) + 4))
 		w.Write(secSign)
 	}
@@ -186,7 +189,18 @@ func (t *Transport) PackSecSign(req *Request) []byte {
 // PackPacket packs a packet.
 func (t *Transport) PackPacket(req *Request) []byte {
 	// todo(wdvxdr): combine pack packet, send packet and return the response
-	if len(t.Sig.D2) == 0 {
+	var secSign []byte
+	if strings.Contains(WhiteListCommands, req.CommandName) {
+		secSign = t.PackSecSign(req) // can ask a server, so before the lock
+	}
+	if req.Type == RequestTypeSimple && req.EncryptType == EncryptTypeD2Key {
+		t.KeyChange.RLock()
+		defer t.KeyChange.RUnlock()
+	}
+	t.Sig.RLock()
+	d2, d2Key, tgt, ksid := t.Sig.D2, t.Sig.D2Key, t.Sig.TGT, t.Sig.Ksid
+	t.Sig.RUnlock()
+	if len(d2) == 0 {
 		req.EncryptType = EncryptTypeEmptyKey
 	}
 
@@ -201,8 +215,8 @@ func (t *Transport) PackPacket(req *Request) []byte {
 	case RequestTypeLogin:
 		switch req.EncryptType {
 		case EncryptTypeD2Key:
-			w.WriteUInt32(uint32(len(t.Sig.D2) + 4))
-			w.Write(t.Sig.D2)
+			w.WriteUInt32(uint32(len(d2) + 4))
+			w.Write(d2)
 		default:
 			w.WriteUInt32(4)
 		}
@@ -214,12 +228,12 @@ func (t *Transport) PackPacket(req *Request) []byte {
 	// ^^^ w.Write(head) ^^^
 
 	w2 := binary.SelectWriter()
-	t.packBody(req, w2)
+	t.packBody(req, w2, tgt, ksid, secSign)
 	body := w2.Bytes()
 	// encrypt body
 	switch req.EncryptType {
 	case EncryptTypeD2Key:
-		body = binary.NewTeaCipher(t.Sig.D2Key).Encrypt(body)
+		body = binary.NewTeaCipher(d2Key).Encrypt(body)
 	case EncryptTypeEmptyKey:
 		emptyKey := make([]byte, 16)
 		body = binary.NewTeaCipher(emptyKey).Encrypt(body)
