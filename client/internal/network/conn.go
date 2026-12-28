@@ -103,8 +103,8 @@ func (t *TCPClient) close() {
 }
 
 func (t *TCPClient) invokePlannedDisconnect() {
-	t.lock.RLock()
-	defer t.lock.RUnlock()
+	t.lock.Lock()
+	defer t.lock.Unlock()
 	if t.plannedDisconnect != nil && t.connected {
 		go t.plannedDisconnect(t)
 		t.connected = false
@@ -112,8 +112,8 @@ func (t *TCPClient) invokePlannedDisconnect() {
 }
 
 func (t *TCPClient) invokeUnexpectedDisconnect(err error) {
-	t.lock.RLock()
-	defer t.lock.RUnlock()
+	t.lock.Lock()
+	defer t.lock.Unlock()
 	if t.unexpectedDisconnect != nil && t.connected {
 		go t.unexpectedDisconnect(t, err)
 		t.connected = false
