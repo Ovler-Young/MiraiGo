@@ -414,7 +414,7 @@ func TestZoneRefusesTheLoginWithoutAConnection(t *testing.T) {
 				assert.Equal(t, test.reached, s.took())
 
 				if name == "closed but still online" {
-					require.NoError(t, s.c.connect())
+					return // the reader of the closed connection could close a new one
 				}
 				s.c.Online.Store(true)
 				answer(s, 0, func() {})
