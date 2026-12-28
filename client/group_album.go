@@ -44,12 +44,12 @@ func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string)
 	upload := fmt.Sprintf("https://mobile.qzone.qq.com/photo/group/batch?i=%s&u=%d&p=%s&a=422&v=2&cmd=2",
 		url.QueryEscape(albumID), groupCode, url.QueryEscape(batchID))
 	var album gjson.Result
-	err := c.askZone(ctx, "group album", func(ctx context.Context) error {
+	err := c.askZone(ctx, "group album", func(ctx context.Context) (bool, error) {
 		page, err := c.getGroupAlbum(ctx, "/detail/"+url.QueryEscape(upload)+"/groupphoto?_wv=3&_proxy=1", false)
 		if err == nil {
 			album, err = parseGroupAlbumPage(page)
 		}
-		return err
+		return album.Exists(), err
 	})
 	if err != nil {
 		return nil, err
@@ -123,17 +123,17 @@ func (c *QQClient) getGroupAlbumList(ctx context.Context, groupCode int64, album
 	query.Set("format", "json")
 	query.Set("inCharset", "utf-8")
 	query.Set("outCharset", "utf-8")
-	err = c.askZone(ctx, "group album", func(ctx context.Context) error {
+	err = c.askZone(ctx, "group album", func(ctx context.Context) (bool, error) {
 		query.Set("g_tk", fmt.Sprint(c.getGtk("qzone.qq.com")))
 		body, err := c.getGroupAlbum(ctx, "?"+query.Encode(), true)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !gjson.ValidBytes(body) {
-			return errors.New("group album: malformed list")
+			return false, errors.New("group album: malformed list")
 		}
 		answer = gjson.ParseBytes(body)
-		return groupAlbumRefusal(body)
+		return answer.Get("data.photolist").Exists(), groupAlbumRefusal(body)
 	})
 	return answer, err
 }

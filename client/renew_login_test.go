@@ -49,6 +49,15 @@ type qqStandIn struct {
 }
 
 func newQQStandIn(t *testing.T) *qqStandIn {
+	s := newQQStandInBeforeTheStart(t)
+	require.NoError(t, s.c.connect())
+	require.NoError(t, s.c.registerClient())
+	s.took()
+	return s
+}
+
+// newQQStandInBeforeTheStart is for a client with a saved login that has not connected yet.
+func newQQStandInBeforeTheStart(t *testing.T) *qqStandIn {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = l.Close() })
@@ -58,11 +67,12 @@ func newQQStandIn(t *testing.T) *qqStandIn {
 	c := NewClientEmpty() // asks QQ for its public key
 	http.DefaultTransport = transport
 
-	s := &qqStandIn{c: c, keys: map[string][]byte{"D2-0": testKey(0)}, accepted: "SECRET2"}
+	s := &qqStandIn{c: c, keys: map[string][]byte{"D2-0": testKey(0)}, session: testKey(0), accepted: "SECRET2"}
 	s.exchange = func(number int) (byte, []byte) { return 0, loginKeys(number, "SECRET2") }
 	utils.Client.Transport = roundTrip(s.serveZone)
 	c.SetLogger(s)
-	c.UseDevice(GenRandomDevice())
+	c.UseDevice(GenRandomDevice()) // sends a request
+	s.took()
 	c.Uin = 10000
 	c.sig.D2, c.sig.D2Key, c.sig.TGT, c.sig.SKey = []byte("D2-0"), testKey(0), []byte("TGT-0"), []byte("SECRET0")
 	c.sig.PsKeyMap = map[string][]byte{"qzone.qq.com": []byte("SECRET1")}
@@ -86,10 +96,7 @@ func newQQStandIn(t *testing.T) *qqStandIn {
 			s.serve(conn, &exchanges)
 		}
 	}()
-	require.NoError(t, c.connect())
 	t.Cleanup(c.TCP.Close)
-	require.NoError(t, c.registerClient())
-	s.took()
 	t.Cleanup(func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -369,6 +376,79 @@ func TestZoneRenewsTheLogin(t *testing.T) {
 	}
 }
 
+// The request that is sent again can end without telling whether Zone accepts the renewed login.
+func TestZoneRefusesTheRenewedLoginLater(t *testing.T) {
+	for name, answer := range map[string]string{"other code": `{"code":-10001,"message":"busy"}`, "no code": `{}`, "not JSON": "busy"} {
+		for kind, ask := range zoneAsks {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				s := newQQStandIn(t)
+				asked := 0
+				s.zone = func(*http.Request) string {
+					if asked++; asked == 2 {
+						return answer
+					}
+					return zoneRefuses
+				}
+				if kind == "feed" {
+					_, _ = s.c.GetQzoneFeeds("")
+				} else {
+					_, _ = s.c.GetGroupAlbumUpload(123456, "V0album", "1")
+				}
+				assert.Equal(t, []string{"Zone SECRET1", "wtlogin.exchange_emp", "saved", "StatSvc.register", "Zone SECRET2"}, s.took())
+				assert.False(t, ask(t, s.c))
+				assert.Equal(t, []string{"Zone SECRET2"}, s.took(), "no other key exchange")
+				assert.False(t, ask(t, s.c))
+				assert.Empty(t, s.took(), "Zone and QQ must not be asked again")
+			})
+		}
+	}
+}
+
+func TestZoneRefusesTheRenewedLoginToAnotherFirst(t *testing.T) {
+	s := newQQStandIn(t)
+	feed := make(chan bool, 2)
+	s.c.LoginRenewedEvent.Subscribe(func(c *QQClient, _ *LoginRenewedEvent) {
+		go func() { feed <- zoneAsks["feed"](t, c) }() // with the new key while the client registers
+	})
+	s.zone = func(req *http.Request) string {
+		if strings.Contains(req.URL.Path, "groupphoto") && !strings.HasSuffix(req.Header.Get("Cookie"), "SECRET1;") {
+			feed <- <-feed // the album is answered after the feed
+		}
+		return zoneRefuses
+	}
+	assert.False(t, zoneAsks["album"](t, s.c))
+	assert.False(t, <-feed)
+	assert.Equal(t, 1, strings.Count(strings.Join(s.took(), ","), "wtlogin.exchange_emp"))
+	for _, ask := range zoneAsks {
+		assert.False(t, ask(t, s.c))
+	}
+	assert.Empty(t, s.took(), "Zone and QQ must not be asked again")
+}
+
+func TestZoneRenewsTheLoginAgainAfterItWasAccepted(t *testing.T) {
+	for kind, ask := range zoneAsks {
+		t.Run(kind, func(t *testing.T) {
+			s := newQQStandIn(t)
+			s.exchange = func(number int) (byte, []byte) { return 0, loginKeys(number, fmt.Sprintf("SECRET%d", number+1)) }
+			accepted := "SECRET2;"
+			s.zone = func(req *http.Request) string {
+				if !strings.HasSuffix(req.Header.Get("Cookie"), accepted) {
+					return zoneRefuses
+				}
+				if strings.Contains(req.URL.Path, "groupphoto") {
+					return albumAccepts
+				}
+				return zoneAccepts
+			}
+			assert.True(t, ask(t, s.c))
+			s.took()
+			accepted = "SECRET3;"
+			assert.True(t, ask(t, s.c))
+			assert.Equal(t, []string{"Zone SECRET2", "wtlogin.exchange_emp", "saved", "StatSvc.register", "Zone SECRET3"}, s.took())
+		})
+	}
+}
+
 func TestZoneRenewsTheLoginForAlbumList(t *testing.T) {
 	s := newQQStandIn(t)
 	pics := albumOf(strings.Repeat("a", 14))
@@ -479,7 +559,7 @@ func TestRenewLoginOnlyWhenAsked(t *testing.T) {
 	assert.Empty(t, s.took())
 }
 
-func TestRefusedRegistration(t *testing.T) {
+func TestRefusedRegistrationOnline(t *testing.T) {
 	s := newQQStandIn(t)
 	s.refuse = true
 	changed, err := s.c.RenewLogin()
@@ -487,12 +567,15 @@ func TestRefusedRegistration(t *testing.T) {
 	assert.True(t, changed)
 	assert.Contains(t, s.logged(), "register with the renewed login failed: reg failed")
 	assert.True(t, s.c.Online.Load())
-	s.took()
+}
 
-	s.c.Disconnect()
+func TestRefusedRegistrationAtTheStart(t *testing.T) {
+	s := newQQStandInBeforeTheStart(t)
+	s.refuse = true
 	assert.ErrorContains(t, s.c.TokenLogin(s.c.GenToken()), "register error: reg failed")
 	assert.Equal(t, []string{"wtlogin.exchange_emp", "StatSvc.register"}, s.took())
-	assert.Contains(t, string(s.c.GenToken()), "D2-2")
+	assert.Contains(t, string(s.c.GenToken()), "D2-1")
+	assert.False(t, s.c.Online.Load())
 }
 
 func TestRenewLoginWithoutKeysForPages(t *testing.T) {
@@ -577,6 +660,10 @@ func TestZoneKeyIsRenewedWhenQQWantsIt(t *testing.T) {
 	assert.Equal(t, []string{"Zone SECRET2"}, s.took())
 
 	at.Store(time.Now().Unix() - 1)
+	s.c.Online.Store(false) // for a moment, then with the same login
+	assert.True(t, zoneAsks["album"](t, s.c))
+	assert.Equal(t, []string{"Zone SECRET2"}, s.took())
+	s.c.Online.Store(true)
 	for i := 0; i < 2; i++ { // with the present key when QQ gives no other, and without another try
 		assert.True(t, zoneAsks["album"](t, s.c))
 	}
@@ -587,12 +674,12 @@ func TestZoneAsksAgainWithAFreshTimeLimit(t *testing.T) {
 	s := newQQStandIn(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	asked := 0
-	err := s.c.askZone(ctx, "test", func(ctx context.Context) error {
+	err := s.c.askZone(ctx, "test", func(ctx context.Context) (bool, error) {
 		if asked++; asked == 1 {
 			cancel()
-			return zoneRefusal(-3000)
+			return false, zoneRefusal(-3000)
 		}
-		return ctx.Err()
+		return true, ctx.Err()
 	})
 	assert.NoError(t, err)
 	assert.Equal(t, 2, asked)

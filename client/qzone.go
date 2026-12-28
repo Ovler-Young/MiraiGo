@@ -23,6 +23,19 @@ type zoneLogin struct {
 	renewAt  atomic.Int64 // QQ 要求更新 p_skey 的时间, 0 为没有给出
 	requests atomic.Int64
 	refused  atomic.Bool // 更新登录之后仍被拒绝, 下次登录之前不再请求
+	accepted atomic.Bool // QQ 空间接受过这次登录
+
+	afterRefusal bool // 因上次登录被拒绝而更新得到, 由 renewLock 保护
+}
+
+// ask 用这次登录请求一次, 并记下 QQ 空间是否接受
+func (l *zoneLogin) ask(ctx context.Context, ask func(context.Context) (accepted bool, err error)) error {
+	l.requests.Add(1)
+	accepted, err := ask(ctx)
+	if accepted && err == nil {
+		l.accepted.Store(true)
+	}
+	return err
 }
 
 // zoneRefusal 为 QQ 空间不接受登录时给出的 code
@@ -38,25 +51,36 @@ func (c *QQClient) hasZoneKey() bool {
 		return false
 	}
 	login := c.zone.Load()
-	if at := login.renewAt.Load(); at != 0 && time.Now().Unix() >= at && login.renewAt.CompareAndSwap(at, 0) {
+	if at := login.renewAt.Load(); at != 0 && time.Now().Unix() >= at {
 		c.renewZoneLogin(login, nil)
 	}
 	return true
 }
 
 // renewZoneLogin 更新登录并返回现在的登录, old 已被别的请求更新过时不再更新.
-// refusal 不为 nil 时 old 已被拒绝, 这时没有得到新的 p_skey 就不再请求
+// refusal 不为 nil 时 old 已被拒绝, 这时没有得到新的 p_skey 就不再请求.
+// old 本身因被拒绝而得到, 又从未被接受过时, 也不再更新和请求
 func (c *QQClient) renewZoneLogin(old *zoneLogin, refusal error) *zoneLogin {
 	c.renewLock.Lock()
 	defer c.renewLock.Unlock()
-	if c.zone.Load() != old || old.refused.Load() || !c.Online.Load() {
+	if c.zone.Load() != old || old.refused.Load() {
 		return c.zone.Load()
+	}
+	if refusal != nil && old.afterRefusal && !old.accepted.Load() {
+		c.stopZone(old, refusal)
+		return old
+	}
+	if !c.Online.Load() || refusal == nil && old.renewAt.Swap(0) == 0 { // 到时间的更新只试一次
+		return old
 	}
 	if refusal != nil {
 		c.warning("%v, renewing the login", refusal)
 	}
 	_, _ = c.renewLogin() // 错误已记入日志
 	login := c.zone.Load()
+	if refusal != nil && login != old {
+		login.afterRefusal = true
+	}
 	if refusal != nil && (login == old || !login.changed) && c.Online.Load() {
 		login.refused.Store(true)
 		c.warning("no other key for Zone, no more requests to it before the next login")
@@ -64,15 +88,21 @@ func (c *QQClient) renewZoneLogin(old *zoneLogin, refusal error) *zoneLogin {
 	return login
 }
 
-// askZone 用 ask 请求 QQ 空间. 登录被拒绝时更新登录, 同时被拒绝的请求只更新一次, 然后各自以新的时限再请求一次.
+// stopZone 在更新得到的 login 也被拒绝之后停止请求, 直到下次登录
+func (c *QQClient) stopZone(login *zoneLogin, refusal error) {
+	if !login.refused.Swap(true) {
+		c.warning("%v with the renewed login too, no more requests to Zone before the next login", refusal)
+	}
+}
+
+// askZone 用 ask 请求 QQ 空间, ask 在回答表明登录有效时返回 accepted. 登录被拒绝时更新登录, 同时被拒绝的请求只更新一次, 然后各自以新的时限再请求一次.
 // 更新登录之后仍被拒绝时, 下次登录之前不再请求, 直接返回同样的拒绝.
-func (c *QQClient) askZone(ctx context.Context, name string, ask func(context.Context) error) error {
+func (c *QQClient) askZone(ctx context.Context, name string, ask func(context.Context) (accepted bool, err error)) error {
 	login := c.zone.Load()
 	if login.refused.Load() {
 		return fmt.Errorf("%s: %w", name, zoneRefusal(-3000))
 	}
-	login.requests.Add(1)
-	err := ask(ctx)
+	err := login.ask(ctx, ask)
 	var refusal zoneRefusal
 	if !errors.As(err, &refusal) {
 		return err
@@ -83,10 +113,8 @@ func (c *QQClient) askZone(ctx context.Context, name string, ask func(context.Co
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	next.requests.Add(1)
-	if err = ask(ctx); errors.As(err, &refusal) {
-		next.refused.Store(true)
-		c.warning("%v with the renewed login too, no more requests to Zone before the next login", err)
+	if err = next.ask(ctx, ask); errors.As(err, &refusal) {
+		c.stopZone(next, err)
 	}
 	return err
 }
@@ -100,17 +128,17 @@ func (c *QQClient) GetQzoneFeeds(attachInfo string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	body := []byte(`{"code":-3000,"message":"Zone refused the login before, not asked again"}`)
-	err := c.askZone(ctx, "qzone", func(ctx context.Context) error {
+	err := c.askZone(ctx, "qzone", func(ctx context.Context) (bool, error) {
 		answer, err := c.getQzoneFeeds(ctx, attachInfo)
 		if err != nil {
-			return err
+			return false, err
 		}
 		body = answer
-		code := gjson.GetBytes(body, "code").Int()
-		if code == -3000 || strings.Contains(gjson.GetBytes(body, "message").String(), "登录") {
-			return fmt.Errorf("qzone: %w", zoneRefusal(code))
+		code := gjson.GetBytes(body, "code")
+		if code.Int() == -3000 || strings.Contains(gjson.GetBytes(body, "message").String(), "登录") {
+			return false, fmt.Errorf("qzone: %w", zoneRefusal(code.Int()))
 		}
-		return nil
+		return code.Exists() && code.Int() == 0, nil
 	})
 	var refusal zoneRefusal
 	if err != nil && !errors.As(err, &refusal) {
