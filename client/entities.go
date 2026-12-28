@@ -169,10 +169,9 @@ type (
 	}
 
 	// LoginRenewedEvent comes when the login got new keys while online, before the client registers with them.
+	// GenToken gives the new login then.
 	// Other packets wait until then, so a handler must not send any.
-	LoginRenewedEvent struct {
-		Token []byte // for TokenLogin
-	}
+	LoginRenewedEvent struct{}
 
 	NewFriendRequest struct {
 		RequestId     int64

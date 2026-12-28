@@ -13,6 +13,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Ovler-Young/MiraiGo/client/internal/network"
 	"github.com/Ovler-Young/MiraiGo/utils"
 )
 
@@ -58,7 +59,7 @@ func (c *QQClient) hasZoneKey() bool {
 }
 
 // renewZoneLogin 更新登录并返回现在的登录, old 已被别的请求更新过时不再更新.
-// refusal 不为 nil 时 old 已被拒绝, 这时没有得到新的 p_skey 就不再请求.
+// refusal 不为 nil 时 old 已被拒绝, 这时没有得到新的 p_skey 就不再请求, 连接断开时除外.
 // old 本身因被拒绝而得到, 又从未被接受过时, 也不再更新和请求
 func (c *QQClient) renewZoneLogin(old *zoneLogin, refusal error) *zoneLogin {
 	c.renewLock.Lock()
@@ -76,8 +77,12 @@ func (c *QQClient) renewZoneLogin(old *zoneLogin, refusal error) *zoneLogin {
 	if refusal != nil {
 		c.warning("%v, renewing the login", refusal)
 	}
-	_, _ = c.renewLogin() // 错误已记入日志
+	drops := c.stat.DisconnectTimes.Load()
+	_, err := c.renewLogin() // 错误已记入日志
 	login := c.zone.Load()
+	if login == old && (errors.Is(err, network.ErrConnectionClosed) || c.stat.DisconnectTimes.Load() != drops) {
+		return old // 其间连接断开过, 即使已经重新连接, 也不表示 QQ 拒绝更新
+	}
 	if refusal != nil && login != old {
 		login.afterRefusal = true
 	}
@@ -96,7 +101,7 @@ func (c *QQClient) stopZone(login *zoneLogin, refusal error) {
 }
 
 // askZone 用 ask 请求 QQ 空间, ask 在回答表明登录有效时返回 accepted. 登录被拒绝时更新登录, 同时被拒绝的请求只更新一次, 然后各自以新的时限再请求一次.
-// 更新登录之后仍被拒绝时, 下次登录之前不再请求, 直接返回同样的拒绝.
+// 更新登录之后仍被拒绝时, 下次登录之前不再请求, 直接返回同样的拒绝. 因与 QQ 的连接断开而没有更新时返回普通的错误, 以后的请求再更新.
 func (c *QQClient) askZone(ctx context.Context, name string, ask func(context.Context) (accepted bool, err error)) error {
 	login := c.zone.Load()
 	if login.refused.Load() {
@@ -108,8 +113,11 @@ func (c *QQClient) askZone(ctx context.Context, name string, ask func(context.Co
 		return err
 	}
 	next := c.renewZoneLogin(login, err)
-	if next == login || next.refused.Load() {
+	if next.refused.Load() {
 		return err
+	}
+	if next == login {
+		return fmt.Errorf("%s: login not renewed, connection to QQ lost", name)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

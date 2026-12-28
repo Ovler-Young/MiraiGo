@@ -79,10 +79,7 @@ func newQQStandInBeforeTheStart(t *testing.T) *qqStandIn {
 	c.oicq.WtSessionTicketKey = testKey(99)
 	c.initServerOnce.Do(func() {})
 	c.servers = []netip.AddrPort{netip.MustParseAddrPort(l.Addr().String())}
-	c.LoginRenewedEvent.Subscribe(func(c *QQClient, e *LoginRenewedEvent) {
-		s.add("saved")
-		assert.Equal(t, c.GenToken(), e.Token)
-	})
+	c.LoginRenewedEvent.Subscribe(func(*QQClient, *LoginRenewedEvent) { s.add("saved") })
 	go func() {
 		exchanges := 0
 		for {
@@ -371,6 +368,58 @@ func TestZoneRenewsTheLogin(t *testing.T) {
 				_, err := s.c.RenewLogin()
 				require.NoError(t, err)
 				assert.True(t, ask(t, s.c), "the next login is asked with again")
+			})
+		}
+	}
+}
+
+// Without a connection to QQ there can be no new key, so the answer of Zone is not its last word and must not reach the caller.
+func TestZoneRefusesTheLoginWithoutAConnection(t *testing.T) {
+	answer := func(s *qqStandIn, code byte, then func()) {
+		s.exchange = func(number int) (byte, []byte) {
+			then()
+			return code, loginKeys(number, "SECRET2")
+		}
+	}
+	for name, test := range map[string]struct {
+		lose    func(s *qqStandIn)
+		reached []string
+	}{
+		"offline": {func(s *qqStandIn) { s.c.Online.Store(false) }, []string{"Zone SECRET1"}},
+		"connection lost": {func(s *qqStandIn) {
+			answer(s, 0, func() { s.c.Online.Store(false) })
+		}, []string{"Zone SECRET1", "wtlogin.exchange_emp"}},
+		"online again before the end": {func(s *qqStandIn) {
+			answer(s, 1, func() { s.c.stat.DisconnectTimes.Add(1) })
+		}, []string{"Zone SECRET1", "wtlogin.exchange_emp"}},
+		"closed but still online": {func(s *qqStandIn) {
+			s.c.TCP.PlannedDisconnect(nil) // these two tell the client, a moment later
+			s.c.TCP.UnexpectedDisconnect(nil)
+			s.c.TCP.Close()
+		}, []string{"Zone SECRET1"}},
+	} {
+		for kind, prefix := range map[string]string{"feed": "qzone", "album": "group album"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				s := newQQStandIn(t)
+				test.lose(s)
+				var body []byte
+				var err error
+				if kind == "feed" {
+					body, err = s.c.GetQzoneFeeds("")
+				} else {
+					_, err = s.c.GetGroupAlbumUpload(123456, "V0album", "1")
+				}
+				assert.EqualError(t, err, prefix+": login not renewed, connection to QQ lost")
+				assert.Empty(t, body)
+				assert.Equal(t, test.reached, s.took())
+
+				if name == "closed but still online" {
+					require.NoError(t, s.c.connect())
+				}
+				s.c.Online.Store(true)
+				answer(s, 0, func() {})
+				assert.True(t, zoneAsks[kind](t, s.c))
+				assert.Equal(t, []string{"Zone SECRET1", "wtlogin.exchange_emp", "saved", "StatSvc.register", "Zone SECRET2"}, s.took())
 			})
 		}
 	}

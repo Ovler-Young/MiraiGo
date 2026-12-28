@@ -344,7 +344,7 @@ func (c *QQClient) renewLogin() (changed bool, err error) {
 	changed = c.zone.Load().changed
 	c.info("login renewed after %v and %d requests to Zone, key for Zone changed: %s", time.Since(old.since).Round(time.Second),
 		old.requests.Load(), map[bool]string{true: "yes", false: "no"}[changed])
-	c.LoginRenewedEvent.dispatch(c, &LoginRenewedEvent{Token: c.GenToken()})
+	c.LoginRenewedEvent.dispatch(c, &LoginRenewedEvent{})
 	if err := c.registerClient(); err != nil { // the heartbeat registers again
 		c.warning("register with the renewed login failed: %v", err)
 	}
