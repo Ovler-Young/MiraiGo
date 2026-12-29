@@ -46,6 +46,7 @@ func readAlbumUploadLogged(t *testing.T, answer roundTrip) (upload *GroupAlbumUp
 	})
 	log := &albumLog{}
 	c := &QQClient{Uin: 10000, logger: log, sig: &auth.SigInfo{SKey: []byte("SECRET1"), PsKeyMap: map[string][]byte{"qzone.qq.com": []byte("SECRET2")}}}
+	c.zone.Store(&zoneLogin{})
 	upload, err = c.GetGroupAlbumUpload(123456, "V0album", "2147483669")
 	if err != nil {
 		assert.Nil(t, upload)
@@ -104,7 +105,7 @@ func TestGetGroupAlbumUpload(t *testing.T) {
 
 func TestGetGroupAlbumUploadErrors(t *testing.T) {
 	for data, want := range map[string]string{
-		`{"code":-3000,"message":"登陆态信息错误","subcode":-3000,"loginUin":""}`: "code -3000",
+		`{"code":-3000,"message":"登陆态信息错误","subcode":-3000,"loginUin":""}`: "login not renewed, connection to QQ lost", // these clients are not online
 
 		`{"detail_data":{"singledetail":[{},{},{},{},{},{"picdata":[]}]}}`: "no pictures",
 		`{"detail_data":null}`:         "no pictures",
@@ -306,7 +307,7 @@ func TestGetGroupAlbumUploadKeepsWhatIsKnown(t *testing.T) {
 		list roundTrip
 		want string // in the warning
 	}{
-		"refused":       {albumAnswer(`{"ret":-3000,"msg":"nick"}`), `code -3000, fields of the last list: [["ret","msg"],`},
+		"refused":       {albumAnswer(`{"ret":-3000,"msg":"nick"}`), `connection to QQ lost, fields of the last list: [["ret","msg"],`},
 		"page":          {albumAnswer("<!DOCTYPE html><title>nick</title>"), "malformed list"},
 		"cut off":       {albumAnswer(`{"ret":0,"data":{"photolist":[{"lloc":"a9"`), "malformed list"},
 		"no list":       {albumAnswer(`{"ret":0,"data":{"photos":[],"total":14}}`), `["photos","total"]`},
@@ -336,7 +337,7 @@ func TestGetGroupAlbumUploadKeepsWhatIsKnown(t *testing.T) {
 		lists  int
 		want   string // in the warning
 	}{
-		"refused later":                  {upload[8:12], `{"ret":-3000}`, 2, "got 3 of the 5 further items of an upload from 1 lists, error: group album: refused with code -3000"},
+		"refused later":                  {upload[8:12], `{"ret":-3000}`, 2, "got 3 of the 5 further items of an upload from 1 lists, error: group album: login not renewed, connection to QQ lost"},
 		"only other pictures":            {albumOf("bbb"), `{"ret":0,"data":{"photolist":` + albumJSON(albumOf("bbb")) + `}}`, 2, "got 0 of the 5 further items"},
 		"one of the pictures without id": {unnamed, "", 1, "picture without id"},
 	} {

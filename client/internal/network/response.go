@@ -44,7 +44,14 @@ func (t *Transport) ReadResponse(head []byte) (*Response, error) {
 	case EncryptTypeNoEncrypt:
 		// nothing to do
 	case EncryptTypeD2Key:
-		body = binary.NewTeaCipher(t.Sig.D2Key).Decrypt(body)
+		t.Sig.RLock()
+		key, oldKey := t.Sig.D2Key, t.Sig.OldD2Key
+		t.Sig.RUnlock()
+		err := t.readSSOFrame(resp, binary.NewTeaCipher(key).Decrypt(body))
+		if errors.Is(err, ErrPacketDropped) && len(oldKey) != 0 {
+			err = t.readSSOFrame(resp, binary.NewTeaCipher(oldKey).Decrypt(body))
+		}
+		return resp, err
 	case EncryptTypeEmptyKey:
 		emptyKey := make([]byte, 16)
 		body = binary.NewTeaCipher(emptyKey).Decrypt(body)

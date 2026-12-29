@@ -62,7 +62,11 @@ func decodeLoginResponse(c *QQClient, pkt *network.Packet) (any, error) {
 		if m.Exists(0x403) {
 			c.sig.RandSeed = m[0x403]
 		}
-		c.decodeT119(m[0x119], c.Device().TgtgtKey)
+		take, err := c.decodeT119(m[0x119], c.Device().TgtgtKey)
+		if err != nil {
+			return nil, err
+		}
+		take()
 		return LoginResponse{
 			Success: true,
 		}, nil
@@ -217,6 +221,9 @@ func decodeClientRegisterResponse(c *QQClient, pkt *network.Packet) (any, error)
 }
 
 // wtlogin.exchange_emp
+//
+// The answer to command 11 is only read here, exchangeLogin hands it to who has asked. So one that nobody
+// waits for any more, late or doubled, changes nothing.
 func decodeExchangeEmpResponse(c *QQClient, pkt *network.Packet) (any, error) {
 	reader := binary.NewReader(pkt.Payload)
 	cmd := reader.ReadUInt16()
@@ -233,8 +240,10 @@ func decodeExchangeEmpResponse(c *QQClient, pkt *network.Packet) (any, error) {
 		c.decodeT119R(m[0x119])
 	}
 	if cmd == 11 {
+		c.sig.RLock()
 		h := md5.Sum(c.sig.D2Key)
-		c.decodeT119(m[0x119], h[:])
+		c.sig.RUnlock()
+		return c.decodeT119(m[0x119], h[:])
 	}
 	return nil, nil
 }

@@ -1,7 +1,10 @@
 package client
 
 import (
+	"bytes"
 	"crypto/md5"
+	goBinary "encoding/binary"
+	"errors"
 	"fmt"
 	"time"
 
@@ -24,9 +27,19 @@ func (c *QQClient) decodeT161(data []byte) {
 }
 */
 
-func (c *QQClient) decodeT119(data, ek []byte) {
-	tea := binary.NewTeaCipher(ek)
-	m, _ := tlv.NewDecoder(2, 2).DecodeRecordMap(tea.Decrypt(data)[2:])
+// decodeT119 reads the keys of a login answer. They replace the present ones when take is called.
+func (c *QQClient) decodeT119(data, ek []byte) (take func(), err error) {
+	data = binary.NewTeaCipher(ek).Decrypt(data)
+	if len(data) < 2 {
+		return nil, errors.New("login answer without readable keys")
+	}
+	m, err := tlv.NewDecoder(2, 2).DecodeRecordMap(data[2:])
+	if err != nil {
+		return nil, err
+	}
+	if len(m[0x10a]) == 0 || len(m[0x143]) == 0 || len(m[0x305]) != 16 {
+		return nil, errors.New("login answer without TGT, D2 or D2Key")
+	}
 	if t130, ok := m[0x130]; ok {
 		c.decodeT130(t130)
 	}
@@ -41,9 +54,6 @@ func (c *QQClient) decodeT119(data, ek []byte) {
 			c.t530 = t530
 		}
 	*/
-	if t108, ok := m[0x108]; ok {
-		c.sig.Ksid = t108
-	}
 
 	var (
 		// openId   []byte
@@ -81,52 +91,71 @@ func (c *QQClient) decodeT119(data, ek []byte) {
 		if _, ok := m[0x531]; ok {
 			a1, noPicSig = readT531(t531)
 		}
-		if _, ok := m[0x138]; ok {
-			readT138(t138) // chg time
-		}
 	*/
 	if t512, ok := m[0x512]; ok {
 		psKeyMap, pt4TokenMap = readT512(t512)
 	}
-	c.oicq.WtSessionTicketKey = utils.Select(m[0x134], c.oicq.WtSessionTicketKey)
+	renewTimes := readT138(m[0x138])
 
-	// we don't use `c.sigInfo = &auth.SigInfo{...}` here,
-	// because we need keep other fields in `c.sigInfo`
-	s := c.sig
-	s.LoginBitmap = 0
-	s.SrmToken = utils.Select(m[0x16a], s.SrmToken)
-	s.T133 = utils.Select(m[0x133], s.T133)
-	s.EncryptedA1 = utils.Select(m[0x106], s.EncryptedA1)
-	s.TGT = m[0x10a]
-	s.TGTKey = m[0x10d]
-	s.UserStKey = m[0x10e]
-	s.UserStWebSig = m[0x103]
-	s.SKey = m[0x120]
-	s.SKeyExpiredTime = time.Now().Unix() + 21600
-	s.D2 = m[0x143]
-	s.D2Key = m[0x305]
-	s.DeviceToken = m[0x322]
-
-	s.PsKeyMap = psKeyMap
-	s.Pt4TokenMap = pt4TokenMap
-	if len(c.sig.EncryptedA1) > 51+16 {
-		data, cl := binary.OpenWriterF(func(w *binary.Writer) {
-			w.Write(c.PasswordMd5[:])
-			w.WriteUInt32(0) // []byte{0x00, 0x00, 0x00, 0x00}...
-			w.WriteUInt32(uint32(c.Uin))
-		})
-		key := md5.Sum(data)
-		cl()
-		decrypted := binary.NewTeaCipher(key[:]).Decrypt(c.sig.EncryptedA1)
-		if len(decrypted) > 51+16 {
-			dr := binary.NewReader(decrypted)
-			dr.ReadBytes(51)
-			c.Device().TgtgtKey = dr.ReadBytes(16)
+	return func() {
+		zone := &zoneLogin{since: time.Now()}
+		if seconds := renewTimes["0x512"]; seconds > 0 {
+			zone.renewAt.Store(zone.since.Unix() + int64(seconds))
 		}
-	}
-	c.Nickname = nick
-	c.Age = age
-	c.Gender = gender
+
+		// we don't use `c.sigInfo = &auth.SigInfo{...}` here,
+		// because we need keep other fields in `c.sigInfo`
+		s := c.sig
+		s.Lock()
+		s.LoginBitmap = 0
+		s.SrmToken = utils.Select(m[0x16a], s.SrmToken)
+		s.T133 = utils.Select(m[0x133], s.T133)
+		s.EncryptedA1 = utils.Select(m[0x106], s.EncryptedA1)
+		s.TGT = m[0x10a]
+		s.TGTKey = utils.Select(m[0x10d], s.TGTKey)
+		s.UserStKey = utils.Select(m[0x10e], s.UserStKey)
+		s.UserStWebSig = utils.Select(m[0x103], s.UserStWebSig)
+		if skey, ok := m[0x120]; ok {
+			s.SKey = skey
+			s.SKeyExpiredTime = time.Now().Unix() + 21600
+		}
+		s.D2 = m[0x143]
+		s.OldD2Key, s.D2Key = s.D2Key, m[0x305]
+		s.DeviceToken = utils.Select(m[0x322], s.DeviceToken)
+		s.Ksid = utils.Select(m[0x108], s.Ksid)
+
+		if len(psKeyMap) != 0 {
+			key := psKeyMap["qzone.qq.com"]
+			zone.changed = len(key) != 0 && !bytes.Equal(key, s.PsKeyMap["qzone.qq.com"])
+			s.PsKeyMap = psKeyMap
+			s.Pt4TokenMap = pt4TokenMap
+		}
+		c.oicq.WtSessionTicketKey = utils.Select(m[0x134], c.oicq.WtSessionTicketKey)
+		if len(s.EncryptedA1) > 51+16 {
+			data, cl := binary.OpenWriterF(func(w *binary.Writer) {
+				w.Write(c.PasswordMd5[:])
+				w.WriteUInt32(0) // []byte{0x00, 0x00, 0x00, 0x00}...
+				w.WriteUInt32(uint32(c.Uin))
+			})
+			key := md5.Sum(data)
+			cl()
+			decrypted := binary.NewTeaCipher(key[:]).Decrypt(s.EncryptedA1)
+			if len(decrypted) > 51+16 {
+				dr := binary.NewReader(decrypted)
+				dr.ReadBytes(51)
+				c.Device().TgtgtKey = dr.ReadBytes(16)
+			}
+		}
+		s.Unlock()
+		c.zone.Store(zone) // after the keys, so who sees it has the new ones
+
+		if !c.Online.Load() { // others read them without a lock then
+			c.Nickname = nick
+			c.Age = age
+			c.Gender = gender
+		}
+		c.info("login keys to be renewed after (type:seconds) %v, read from %d bytes", renewTimes, len(m[0x138]))
+	}, nil
 }
 
 // wtlogin.exchange_emp
@@ -179,6 +208,23 @@ func readT11A(data []byte) (nick string, age, gender uint16) {
 	gender = uint16(reader.ReadByte())
 	nick = reader.ReadStringLimit(int(reader.ReadByte()) & 0xff)
 	return
+}
+
+// readT138 returns the seconds after which QQ wants the keys of a login renewed, by the type of the key.
+// Each entry begins with the type and the seconds, the size of an entry follows from their number.
+func readT138(data []byte) map[string]uint32 {
+	if len(data) < 4 {
+		return nil
+	}
+	count, data := int(goBinary.BigEndian.Uint32(data)), data[4:]
+	if count == 0 || len(data)%count != 0 || len(data)/count < 6 {
+		return nil
+	}
+	times := make(map[string]uint32, count)
+	for size := len(data) / count; len(data) > 0; data = data[size:] {
+		times[fmt.Sprintf("%#x", goBinary.BigEndian.Uint16(data))] = goBinary.BigEndian.Uint32(data[2:])
+	}
+	return times
 }
 
 func readT199(data []byte) (openID, payToken []byte) {

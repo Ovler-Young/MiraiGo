@@ -380,7 +380,9 @@ func (c *QQClient) netLoop() {
 			continue
 		}
 		if resp.EncryptType == network.EncryptTypeEmptyKey {
+			c.sig.RLock()
 			m, err := c.oicq.Unmarshal(resp.Body)
+			c.sig.RUnlock()
 			if err != nil {
 				c.error("decrypt payload error: %v", err)
 				if errors.Is(err, oicq.ErrUnknownFlag) {

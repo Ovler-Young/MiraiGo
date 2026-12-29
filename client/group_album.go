@@ -36,18 +36,21 @@ const groupAlbumMaxLists = 24
 // GetGroupAlbumUpload 按相册顺序返回群相册卡片所指的一次上传的图片和视频.
 // 卡片指向的页面最多列出前 9 项, 其余的从相册列表中补齐. 不能确定其余各项时只返回页面列出的项, 并记入日志.
 func (c *QQClient) GetGroupAlbumUpload(groupCode int64, albumID, batchID string) (*GroupAlbumUpload, error) {
-	if _, ok := c.sig.PsKeyMap["qzone.qq.com"]; !ok {
+	if !c.hasZoneKey() {
 		return nil, errors.New("group album: no qzone.qq.com login key")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	upload := fmt.Sprintf("https://mobile.qzone.qq.com/photo/group/batch?i=%s&u=%d&p=%s&a=422&v=2&cmd=2",
 		url.QueryEscape(albumID), groupCode, url.QueryEscape(batchID))
-	page, err := c.getGroupAlbum(ctx, "/detail/"+url.QueryEscape(upload)+"/groupphoto?_wv=3&_proxy=1", false)
-	if err != nil {
-		return nil, err
-	}
-	album, err := parseGroupAlbumPage(page)
+	var album gjson.Result
+	err := c.askZone(ctx, "group album", func(ctx context.Context) (bool, error) {
+		page, err := c.getGroupAlbum(ctx, "/detail/"+url.QueryEscape(upload)+"/groupphoto?_wv=3&_proxy=1", false)
+		if err == nil {
+			album, err = parseGroupAlbumPage(page)
+		}
+		return album.Exists(), err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +108,7 @@ func (c *QQClient) restOfGroupAlbumUpload(ctx context.Context, groupCode int64, 
 }
 
 // getGroupAlbumList 请求相册中 curID 前后的图片, 参数与页面的大图浏览器相同
-func (c *QQClient) getGroupAlbumList(ctx context.Context, groupCode int64, albumID, curID string) (gjson.Result, error) {
+func (c *QQClient) getGroupAlbumList(ctx context.Context, groupCode int64, albumID, curID string) (answer gjson.Result, err error) {
 	query := url.Values{}
 	query.Set("cmd", "qunGetPhotoListEx")
 	query.Set("qunid", fmt.Sprint(groupCode))
@@ -116,19 +119,23 @@ func (c *QQClient) getGroupAlbumList(ctx context.Context, groupCode int64, album
 	query.Set("password", "")
 	query.Set("get_comment", "0")
 	query.Set("uin", fmt.Sprint(c.Uin))
-	query.Set("g_tk", fmt.Sprint(c.getGtk("qzone.qq.com")))
 	query.Set("qua", utils.WebViewQua)
 	query.Set("format", "json")
 	query.Set("inCharset", "utf-8")
 	query.Set("outCharset", "utf-8")
-	body, err := c.getGroupAlbum(ctx, "?"+query.Encode(), true)
-	if err != nil {
-		return gjson.Result{}, err
-	}
-	if !gjson.ValidBytes(body) {
-		return gjson.Result{}, errors.New("group album: malformed list")
-	}
-	return gjson.ParseBytes(body), groupAlbumRefusal(body)
+	err = c.askZone(ctx, "group album", func(ctx context.Context) (bool, error) {
+		query.Set("g_tk", fmt.Sprint(c.getGtk("qzone.qq.com")))
+		body, err := c.getGroupAlbum(ctx, "?"+query.Encode(), true)
+		if err != nil {
+			return false, err
+		}
+		if !gjson.ValidBytes(body) {
+			return false, errors.New("group album: malformed list")
+		}
+		answer = gjson.ParseBytes(body)
+		return answer.Get("data.photolist").Exists(), groupAlbumRefusal(body)
+	})
+	return answer, err
 }
 
 // getGroupAlbum 读取群相册网页的一个地址. ajax 为 true 时 QQ 返回 JSON, 否则返回页面.
@@ -177,6 +184,9 @@ func parseGroupAlbumPage(page []byte) (gjson.Result, error) {
 
 func groupAlbumRefusal(data []byte) error {
 	for _, code := range gjson.GetManyBytes(data, "code", "ret") { // 页面在未登录时用 code, 其余情况用 ret
+		if code.Int() == -3000 { // 未登录, 其余的 code 与登录无关
+			return fmt.Errorf("group album: %w", zoneRefusal(code.Int()))
+		}
 		if code.Int() != 0 {
 			return fmt.Errorf("group album: refused with code %d", code.Int())
 		}
