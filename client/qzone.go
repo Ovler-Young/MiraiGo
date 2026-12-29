@@ -100,6 +100,11 @@ func (c *QQClient) stopZone(login *zoneLogin, refusal error) {
 	}
 }
 
+// ZoneRefused 返回 QQ 空间是否在更新登录之后仍拒绝这次登录. 这时只有重新登录才能继续请求
+func (c *QQClient) ZoneRefused() bool {
+	return c.zone.Load().refused.Load()
+}
+
 // askZone 用 ask 请求 QQ 空间, ask 在回答表明登录有效时返回 accepted. 登录被拒绝时更新登录, 同时被拒绝的请求只更新一次, 然后各自以新的时限再请求一次.
 // 更新登录之后仍被拒绝时, 下次登录之前不再请求, 直接返回同样的拒绝. 因与 QQ 的连接断开而没有更新时返回普通的错误, 以后的请求再更新.
 func (c *QQClient) askZone(ctx context.Context, name string, ask func(context.Context) (accepted bool, err error)) error {
