@@ -1,6 +1,7 @@
 package message
 
 import (
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -62,4 +63,33 @@ func TestParseMessageElemsUnreadableMedia(t *testing.T) {
 				ParseMessageElems([]*msg.Elem{before, media, after}))
 		})
 	}
+}
+
+// The elements have the layout of ones QQ sent; names and numbers are made up.
+// A newer QQ client leaves Attr6Buf empty and names the person in PbReserve only.
+func TestParseMessageElemsAt(t *testing.T) {
+	unhex := func(s string) []byte {
+		b, err := hex.DecodeString(s)
+		assert.NoError(t, err)
+		return b
+	}
+	parse := func(str, attr6, pbReserve string) IMessageElement {
+		res := ParseMessageElems([]*msg.Elem{{Text: &msg.Text{
+			Str:       proto.String(str),
+			Attr6Buf:  unhex(attr6),
+			PbReserve: unhex(pbReserve),
+		}}})
+		assert.Len(t, res, 1)
+		return res[0]
+	}
+
+	// one person, number 1234567890
+	assert.Equal(t, NewAt(1234567890, "@某人"), parse("@某人", "", "180220d285d8cc0428004a005800"))
+	// one person, with Attr6Buf
+	assert.Equal(t, NewAt(1234567890, "@某人"), parse("@某人", "00010000000300499602d20000", "1802200028004a005800"))
+	// everyone, with and without Attr6Buf
+	assert.Equal(t, NewAt(0, "@全体成员"), parse("@全体成员", "00010000000501000000000000", "1801200028004a03616c6c5800"))
+	assert.Equal(t, NewAt(0, "@全体成员"), parse("@全体成员", "", "1801200028004a03616c6c5800"))
+	// one person without any number stays text
+	assert.Equal(t, NewText("@某人"), parse("@某人", "", "1802200028004a03755f785800"))
 }

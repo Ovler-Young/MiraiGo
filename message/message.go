@@ -457,11 +457,23 @@ func ParseMessageElems(elems []*msg.Elem) []IMessageElement {
 			case len(elem.Text.PbReserve) > 0:
 				resv := new(msg.TextResvAttr)
 				_ = proto.Unmarshal(elem.Text.PbReserve, resv)
-				if resv.AtType.Unwrap() == 2 {
-					at := NewAt(int64(resv.AtMemberTinyid.Unwrap()), elem.Text.Str.Unwrap())
-					at.SubType = AtTypeGuildMember
-					res = append(res, at)
+				// the kind of mention: 1 everyone, 2 one person, 4 guild channel
+				if resv.AtType.Unwrap() == 1 {
+					res = append(res, NewAt(0, elem.Text.Str.Unwrap()))
 					break
+				}
+				if resv.AtType.Unwrap() == 2 {
+					if tinyid := resv.AtMemberTinyid.Unwrap(); tinyid != 0 {
+						at := NewAt(int64(tinyid), elem.Text.Str.Unwrap())
+						at.SubType = AtTypeGuildMember
+						res = append(res, at)
+						break
+					}
+					if uin := resv.AtMemberUin.Unwrap(); uin != 0 {
+						res = append(res, NewAt(int64(uin), elem.Text.Str.Unwrap()))
+						break
+					}
+					// no number to tell who is meant: keep the name as text
 				}
 				if resv.AtType.Unwrap() == 4 {
 					at := NewAt(int64(resv.AtChannelInfo.ChannelId.Unwrap()), elem.Text.Str.Unwrap())
