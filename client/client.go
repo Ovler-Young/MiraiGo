@@ -37,6 +37,7 @@ type QQClient struct {
 	// option
 	AllowSlider        bool
 	UseFragmentMessage bool
+	TokenOnly          bool // a login only gets the keys for GenToken, the client does not go online
 
 	// account info
 	Online        atomic.Bool
@@ -442,6 +443,9 @@ func (c *QQClient) RequestSMS() bool {
 }
 
 func (c *QQClient) init(tokenLogin bool) error {
+	if c.TokenOnly {
+		return nil
+	}
 	c.loginTime.Store(math.MaxInt64)
 	defer func() { c.loginTime.Store(time.Now().Unix()) }()
 	if len(c.sig.G) == 0 {
@@ -836,6 +840,9 @@ func (c *QQClient) SetCustomServer(servers []netip.AddrPort) {
 }
 
 func (c *QQClient) registerClient() error {
+	if c.TokenOnly { // connected again during the login
+		return nil
+	}
 	_, err := c.sendAndWait(c.buildClientRegisterPacket())
 	if err == nil {
 		c.Online.Store(true)

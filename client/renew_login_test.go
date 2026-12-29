@@ -151,6 +151,17 @@ func exchangeAnswer(code byte, keys, d2Key []byte) []byte {
 	})
 }
 
+func wtloginPayload(answer []byte) []byte {
+	return binary.NewWriterF(func(w *binary.Writer) {
+		w.WriteByte(2)
+		w.Write(make([]byte, 2+2+2+2+4+1))
+		w.WriteByte(3)
+		w.WriteByte(0)
+		w.EncryptAndWrite(testKey(99), answer)
+		w.WriteByte(3)
+	})
+}
+
 func (s *qqStandIn) add(what string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -229,15 +240,14 @@ func (s *qqStandIn) serve(conn net.Conn, exchanges *int) {
 			s.mu.Lock()
 			s.keys[fmt.Sprintf("D2-%d", *exchanges)] = testKey(*exchanges)
 			s.mu.Unlock()
-			payload := binary.NewWriterF(func(w *binary.Writer) {
-				w.WriteByte(2)
-				w.Write(make([]byte, 2+2+2+2+4+1))
-				w.WriteByte(3)
-				w.WriteByte(0)
-				w.EncryptAndWrite(testKey(99), exchangeAnswer(code, keys, s.session))
-				w.WriteByte(3)
+			s.send(network.EncryptTypeEmptyKey, make([]byte, 16), seq, command, wtloginPayload(exchangeAnswer(code, keys, s.session)))
+		case "wtlogin.login": // a success with the keys of D2-0
+			answer := binary.NewWriterF(func(w *binary.Writer) {
+				w.Write([]byte{0, 9, 0, 0, 0})
+				w.WriteUInt16(0x119)
+				w.WriteBytesShort(binary.NewTeaCipher(testKey(98)).Encrypt(loginKeys(0, "SECRET2")))
 			})
-			s.send(network.EncryptTypeEmptyKey, make([]byte, 16), seq, command, payload)
+			s.send(network.EncryptTypeEmptyKey, make([]byte, 16), seq, command, wtloginPayload(answer))
 		case "StatSvc.register":
 			answer := []byte{0x0A, 0xFC, 19, 0x0B} // a struct with only its last field, 0
 			if s.refuse {
@@ -732,4 +742,46 @@ func TestZoneAsksAgainWithAFreshTimeLimit(t *testing.T) {
 	})
 	assert.NoError(t, err)
 	assert.Equal(t, 2, asked)
+}
+
+func TestLoginForTheTokenOnly(t *testing.T) {
+	s := newQQStandInBeforeTheStart(t)
+	s.c.TokenOnly = true
+	s.c.Device().TgtgtKey = testKey(98)
+	require.NoError(t, s.c.connect())
+	res, err := s.c.QRCodeLogin(&QRCodeLoginInfo{})
+	require.NoError(t, err)
+	require.True(t, res.Success)
+	assert.Contains(t, string(s.c.GenToken()), "D2-0")
+
+	s.mu.Lock()
+	_ = s.conn.Close() // while the user still has to answer something
+	s.mu.Unlock()
+	require.Eventually(t, func() bool { _, err := s.c.QRCodeLogin(&QRCodeLoginInfo{}); return err == nil }, 5*time.Second, 50*time.Millisecond)
+	for _, command := range s.took() {
+		assert.Equal(t, "wtlogin.login", command, "the client must not go online")
+	}
+	assert.False(t, s.c.Online.Load())
+}
+
+// The running client takes the token of a login that another client has made.
+func TestZoneIsAskedAgainAfterANewLogin(t *testing.T) {
+	s := newQQStandIn(t)
+	s.accepted = "SECRET3"
+	assert.False(t, s.c.ZoneRefused())
+	assert.False(t, zoneAsks["feed"](t, s.c))
+	assert.True(t, s.c.ZoneRefused())
+
+	s.exchange = func(number int) (byte, []byte) { return 0, loginKeys(number, "SECRET3") }
+	s.zone = func(req *http.Request) string {
+		if strings.HasSuffix(req.Header.Get("Cookie"), "SECRET3;") {
+			return zoneAccepts
+		}
+		return zoneRefuses
+	}
+	s.c.Disconnect()
+	require.NoError(t, s.c.TokenLogin(s.c.GenToken()))
+	assert.True(t, s.c.Online.Load())
+	assert.False(t, s.c.ZoneRefused())
+	assert.True(t, zoneAsks["feed"](t, s.c))
 }
