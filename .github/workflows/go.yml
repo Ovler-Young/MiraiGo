@@ -2,9 +2,9 @@ name: Go
 
 on:
   push:
-    branches: [ master, typeparam ]
+    branches: [ new ]
   pull_request:
-    branches: [ master, typeparam ]
+    branches: [ new ]
 
 jobs:
 
