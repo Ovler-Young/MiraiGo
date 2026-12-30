@@ -145,6 +145,9 @@ ok:
 	}, nil
 }
 
+// GetGroupImageDownloadUrl asks for the address of the original of a picture posted in a group. fileId is the id
+// that comes with every group picture, also with one that has no address. QQ gives an address for any group, but it
+// works only for the group the picture was posted in.
 func (c *QQClient) GetGroupImageDownloadUrl(fileId, groupCode int64, fileMd5 []byte) (string, error) {
 	i, err := c.sendAndWait(c.buildGroupImageDownloadPacket(fileId, groupCode, fileMd5))
 	if err != nil {
@@ -287,8 +290,9 @@ func (c *QQClient) buildGroupImageDownloadPacket(fileId, groupCode int64, fileMd
 				GroupCode:       proto.Uint64(uint64(groupCode)),
 				FileMd5:         fileMd5,
 				PicUpTimestamp:  proto.Uint32(uint32(time.Now().Unix())),
-				Fileid:          proto.Uint64(uint64(fileId)),
-				UrlFlag:         proto.Uint32(8),
+				Fileid:          proto.Uint64(uint64(uint32(fileId))), // 32 bits, parsed as signed
+				BuType:          proto.Uint32(1),                      // QQ answers "para error" without it
+				UrlFlag:         proto.Uint32(2),                      // the original
 				UrlType:         proto.Uint32(3),
 				ReqPlatformType: proto.Uint32(9),
 				ReqTerm:         proto.Uint32(5),
@@ -385,7 +389,10 @@ func decodeGroupImageDownloadResponse(_ *QQClient, pkt *network.Packet) (any, er
 	if len(rsp.GetimgUrlRsp[0].FailMsg) != 0 {
 		return nil, errors.New(utils.B2S(rsp.GetimgUrlRsp[0].FailMsg))
 	}
-	return fmt.Sprintf("https://%s%s", rsp.GetimgUrlRsp[0].DownDomain, rsp.GetimgUrlRsp[0].BigDownPara), nil
+	if len(rsp.GetimgUrlRsp[0].OriginalDownPara) == 0 {
+		return nil, errors.New("no address in response")
+	}
+	return fmt.Sprintf("https://%s%s", rsp.GetimgUrlRsp[0].DownDomain, rsp.GetimgUrlRsp[0].OriginalDownPara), nil
 }
 
 // OidbSvc.0xe07_0
