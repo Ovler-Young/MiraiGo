@@ -32,12 +32,14 @@ type (
 	}
 
 	TempMessage struct {
-		Id        int32
-		GroupCode int64
-		GroupName string
-		Self      int64
-		Sender    *Sender
-		Elements  []IMessageElement
+		Id         int32
+		InternalId int32
+		Time       int32
+		GroupCode  int64
+		GroupName  string
+		Self       int64
+		Sender     *Sender
+		Elements   []IMessageElement
 	}
 
 	GroupMessage struct {

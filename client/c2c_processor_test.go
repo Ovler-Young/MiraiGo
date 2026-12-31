@@ -99,16 +99,36 @@ func TestLoginAnswer(t *testing.T) {
 		entry(84, 0, friend, self, 2, now),  // group request
 		entry(187, 0, friend, self, 3, now), // friend request
 		entry(529, 4, friend, self, 4, now), // file
-		entry(141, 11, friend, self, 5, now),
 	)
 	assert.Empty(t, offline)
 	assert.Equal(t, []int32{99}, live)
 
-	_, live = received(nil,
-		entry(141, 11, friend, self, 5, now), // temporary sessions are as after the login
-		entry(141, 11, friend, self, 6, now-3600),
-	)
-	assert.Equal(t, []int32{5, 99}, live)
+	// temporary sessions are reported however long they waited, and before the group list is there
+	for _, params := range []network.RequestParams{login, nil} {
+		offline, live = received(params,
+			entry(141, 11, friend, self, 5, now),
+			entry(141, 11, friend, self, 6, now-3600),
+			entry(141, 11, self, friend, 7, now), // sent from another device
+		)
+		assert.Equal(t, []int32{5, 6, 99}, live)
+		assert.Equal(t, []OfflinePrivateMessage{{Sender: self, Target: friend, Id: 7, InternalId: 70, Time: now}}, offline)
+	}
+
+	// one sent from another device while the client runs
+	c, _ := voiceTestClient(t)
+	var own []message.PrivateMessage
+	c.SelfPrivateMessageEvent.Subscribe(func(_ *QQClient, m *message.PrivateMessage) { own = append(own, *m) })
+	for i, head := range []bool{true, false} {
+		m := entry(141, 11, self, friend, int32(30000+i), int32(time.Now().Unix()))
+		if !head {
+			m.Head.C2CTmpMsgHead = nil
+		}
+		c.commMsgProcessor(m, nil)
+	}
+	require.Len(t, own, 2)
+	assert.EqualValues(t, friend, own[0].Target)
+	assert.EqualValues(t, self, own[0].Sender.Uin)
+	assert.EqualValues(t, 30001, c.friendSeq.Load(), "the next own message does not use the number again")
 }
 
 func TestMessageInTwoAnswersAtOnce(t *testing.T) {

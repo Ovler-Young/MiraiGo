@@ -394,6 +394,8 @@ func decodeC2CSyncPacket(c *QQClient, pkt *network.Packet) (any, error) {
 		return nil, err
 	}
 	_ = c.sendPacket(c.buildDeleteOnlinePushPacket(c.Uin, m.Svrip.Unwrap(), m.PushToken, pkt.SequenceId, nil))
+	head := m.Msg.Head
+	c.info("message from another device: type %v, cmd %v, temporary session %v", head.MsgType.Unwrap(), head.C2CCmd.Unwrap(), head.C2CTmpMsgHead != nil)
 	c.commMsgProcessor(m.Msg, pkt.Params)
 	return nil, nil
 }

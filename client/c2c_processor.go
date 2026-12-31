@@ -93,14 +93,14 @@ func (c *QQClient) c2cMessageSyncProcessor(rsp *msg.GetMessageResponse, info net
 	}
 }
 
-// isOffline reports whether pMsg is a friend message or a voice that was sent
-// before the login was done. The login answer is not the only one with such
-// messages: during the login the client also asks when a new message is
-// announced, and it repeats a request that takes too long.
+// isOffline reports whether pMsg is a friend or temporary session message or a
+// voice that was sent before the login was done. The login answer is not the
+// only one with such messages: during the login the client also asks when a new
+// message is announced, and it repeats a request that takes too long.
 func (c *QQClient) isOffline(pMsg *msg.Message) bool {
 	msgType := pMsg.Head.MsgType.Unwrap()
 	_, typ := peekC2CDecoder(msgType)
-	return typ == privateMsgDecoders && msgType != 140 && msgType != 141 && // temporary sessions
+	return typ == privateMsgDecoders &&
 		int64(pMsg.Head.MsgTime.Unwrap()) < c.loginTime.Load()
 }
 
@@ -140,16 +140,7 @@ func privateMessageDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestPara
 	switch pMsg.Head.C2CCmd.Unwrap() {
 	case 11, 175: // friend msg
 		if !offline && pMsg.Head.FromUin.Unwrap() == c.Uin {
-			for {
-				frdSeq := c.friendSeq.Load()
-				if frdSeq < pMsg.Head.MsgSeq.Unwrap() {
-					if c.friendSeq.CompareAndSwap(frdSeq, pMsg.Head.MsgSeq.Unwrap()) {
-						break
-					}
-				} else {
-					break
-				}
-			}
+			c.usedFriendSeq(pMsg.Head.MsgSeq.Unwrap())
 		}
 		if pMsg.Body == nil || pMsg.Body.RichText == nil || pMsg.Body.RichText.Elems == nil {
 			return
@@ -182,6 +173,31 @@ func privateMessageDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestPara
 	}
 }
 
+// usedFriendSeq moves the sequence of own private messages past one that
+// another device used.
+func (c *QQClient) usedFriendSeq(seq int32) {
+	for {
+		used := c.friendSeq.Load()
+		if used >= seq || c.friendSeq.CompareAndSwap(used, seq) {
+			return
+		}
+	}
+}
+
+// ownTempMessage hands on a temporary session message that another device sent:
+// a private message to the other side, like one to a friend.
+func (c *QQClient) ownTempMessage(pMsg *msg.Message) {
+	if pMsg.Body == nil || pMsg.Body.RichText == nil {
+		return
+	}
+	if c.isOffline(pMsg) {
+		c.dispatchOfflinePrivateMessage(pMsg)
+		return
+	}
+	c.usedFriendSeq(pMsg.Head.MsgSeq.Unwrap())
+	c.SelfPrivateMessageEvent.dispatch(c, c.parsePrivateMessage(pMsg))
+}
+
 func (c *QQClient) dispatchOfflinePrivateMessage(pMsg *msg.Message) {
 	m := &OfflinePrivateMessage{
 		Sender: pMsg.Head.FromUin.Unwrap(),
@@ -212,19 +228,20 @@ func privatePttDecoder(c *QQClient, pMsg *msg.Message, _ network.RequestParams) 
 }
 
 func tempSessionDecoder(c *QQClient, pMsg *msg.Message, info network.RequestParams) {
-	if info.Bool("init") || pMsg.Head.C2CTmpMsgHead == nil || pMsg.Body == nil {
+	if pMsg.Head.FromUin.Unwrap() == c.Uin {
+		c.ownTempMessage(pMsg)
+		return
+	}
+	if pMsg.Head.C2CTmpMsgHead == nil || pMsg.Body == nil {
 		return
 	}
 	if (pMsg.Head.MsgType.Unwrap() == 529 && pMsg.Head.C2CCmd.Unwrap() == 6) || pMsg.Body.RichText != nil {
 		genTempSessionInfo := func() *TempSessionInfo {
 			if pMsg.Head.C2CTmpMsgHead.ServiceType.Unwrap() == 0 {
-				group := c.FindGroup(pMsg.Head.C2CTmpMsgHead.GroupCode.Unwrap())
-				if group == nil {
-					return nil
-				}
+				// not looked up: during the login there is no group list yet
 				return &TempSessionInfo{
 					Source:    GroupSource,
-					GroupCode: group.Code,
+					GroupCode: pMsg.Head.C2CTmpMsgHead.GroupCode.Unwrap(),
 					Sender:    pMsg.Head.FromUin.Unwrap(),
 					client:    c,
 				}
@@ -262,9 +279,6 @@ func tempSessionDecoder(c *QQClient, pMsg *msg.Message, info network.RequestPara
 				return
 			}
 		*/
-		if pMsg.Head.FromUin.Unwrap() == c.Uin {
-			return
-		}
 		c.TempMessageEvent.dispatch(c, &TempMessageEvent{
 			Message: c.parseTempMessage(pMsg),
 			Session: session,
