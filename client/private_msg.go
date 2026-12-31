@@ -65,52 +65,73 @@ func (c *QQClient) SendPrivateMessage(target int64, m *message.SendingMessage) *
 	return ret
 }
 
-func (c *QQClient) SendGroupTempMessage(groupCode, target int64, m *message.SendingMessage) *message.TempMessage {
+// SendGroupTempMessage sends m to a member of a group as a temporary session.
+// It returns once QQ has accepted the message.
+func (c *QQClient) SendGroupTempMessage(groupCode, target int64, m *message.SendingMessage) (*message.TempMessage, error) {
 	group := c.FindGroup(groupCode)
 	if group == nil {
-		return nil
+		return nil, errors.Errorf("group %v not found", groupCode)
 	}
 	if c.FindFriend(target) != nil {
 		pm := c.SendPrivateMessage(target, m)
-		return &message.TempMessage{
-			Id:        pm.Id,
-			GroupCode: group.Code,
-			GroupName: group.Name,
-			Self:      c.Uin,
-			Sender:    pm.Sender,
-			Elements:  m.Elements,
+		if pm == nil {
+			return nil, errors.New("message too long")
 		}
+		return &message.TempMessage{
+			Id:         pm.Id,
+			InternalId: pm.InternalId,
+			Time:       pm.Time,
+			GroupCode:  group.Code,
+			GroupName:  group.Name,
+			Self:       c.Uin,
+			Sender:     pm.Sender,
+			Elements:   m.Elements,
+		}, nil
 	}
 	mr := int32(rand.Uint32())
 	seq := c.nextFriendSeq()
 	t := time.Now().Unix()
-	_, pkt := c.buildGroupTempSendingPacket(group.Uin, target, seq, mr, t, m)
-	_ = c.sendPacket(pkt)
-	c.stat.MessageSent.Add(1)
-	return &message.TempMessage{
-		Id:        seq,
-		GroupCode: group.Code,
-		GroupName: group.Name,
-		Self:      c.Uin,
-		Sender: &message.Sender{
-			Uin:      c.Uin,
-			Nickname: c.Nickname,
-			IsFriend: true,
-		},
-		Elements: m.Elements,
+	if err := c.sendTempPacket(c.buildGroupTempSendingPacket(group.Uin, target, seq, mr, t, m)); err != nil {
+		return nil, err
 	}
+	ret := c.sentTempMessage(seq, mr, t, m)
+	ret.GroupCode, ret.GroupName = group.Code, group.Name
+	return ret, nil
 }
 
-func (c *QQClient) sendWPATempMessage(target int64, sig []byte, m *message.SendingMessage) *message.TempMessage {
+func (c *QQClient) sendWPATempMessage(target int64, sig []byte, m *message.SendingMessage) (*message.TempMessage, error) {
 	mr := int32(rand.Uint32())
 	seq := c.nextFriendSeq()
 	t := time.Now().Unix()
-	_, pkt := c.buildWPATempSendingPacket(target, sig, seq, mr, t, m)
-	_ = c.sendPacket(pkt)
+	if err := c.sendTempPacket(c.buildWPATempSendingPacket(target, sig, seq, mr, t, m)); err != nil {
+		return nil, err
+	}
+	return c.sentTempMessage(seq, mr, t, m), nil
+}
+
+// sendTempPacket sends a message of a temporary session once and reads QQ's answer.
+func (c *QQClient) sendTempPacket(seq uint16, pkt []byte) error {
+	payload, err := c.sendAndWaitDynamic(seq, pkt)
+	if err != nil {
+		return errors.Wrap(err, "no answer from QQ")
+	}
+	rsp := msg.SendMessageResponse{}
+	if err := proto.Unmarshal(payload, &rsp); err != nil {
+		return errors.Wrap(err, "failed to unmarshal protobuf message")
+	}
+	if rsp.Result.Unwrap() != 0 {
+		return errors.Errorf("QQ refused the message: %v %v", rsp.Result.Unwrap(), rsp.ErrMsg.Unwrap())
+	}
 	c.stat.MessageSent.Add(1)
+	return nil
+}
+
+func (c *QQClient) sentTempMessage(seq, random int32, t int64, m *message.SendingMessage) *message.TempMessage {
 	return &message.TempMessage{
-		Id:   seq,
-		Self: c.Uin,
+		Id:         seq,
+		InternalId: random,
+		Time:       int32(t),
+		Self:       c.Uin,
 		Sender: &message.Sender{
 			Uin:      c.Uin,
 			Nickname: c.Nickname,
@@ -123,9 +144,9 @@ func (c *QQClient) sendWPATempMessage(target int64, sig []byte, m *message.Sendi
 func (s *TempSessionInfo) SendMessage(m *message.SendingMessage) (*message.TempMessage, error) {
 	switch s.Source {
 	case GroupSource:
-		return s.client.SendGroupTempMessage(s.GroupCode, s.Sender, m), nil
+		return s.client.SendGroupTempMessage(s.GroupCode, s.Sender, m)
 	case ConsultingSource:
-		return s.client.sendWPATempMessage(s.Sender, s.sig, m), nil
+		return s.client.sendWPATempMessage(s.Sender, s.sig, m)
 	default:
 		return nil, errors.New("unsupported message source")
 	}
@@ -146,15 +167,19 @@ func (c *QQClient) buildGetOneDayRoamMsgRequest(target, lastMsgTime, random int6
 }
 */
 
-// MessageSvc.PbSendMsg
-func (c *QQClient) buildFriendSendingPacket(target int64, msgSeq, r, pkgNum, pkgIndex, pkgDiv int32, time int64, m []message.IMessageElement) (uint16, []byte) {
-	var ptt *msg.Ptt
+// splitPrivateVoice takes a voice out of the elements: it is sent beside them.
+func splitPrivateVoice(m []message.IMessageElement) ([]message.IMessageElement, *msg.Ptt) {
 	if len(m) > 0 {
 		if p, ok := m[0].(*message.PrivateVoiceElement); ok {
-			ptt = p.Ptt
-			m = []message.IMessageElement{}
+			return []message.IMessageElement{}, p.Ptt
 		}
 	}
+	return m, nil
+}
+
+// MessageSvc.PbSendMsg
+func (c *QQClient) buildFriendSendingPacket(target int64, msgSeq, r, pkgNum, pkgIndex, pkgDiv int32, time int64, m []message.IMessageElement) (uint16, []byte) {
+	m, ptt := splitPrivateVoice(m)
 	req := &msg.SendMessageRequest{
 		RoutingHead: &msg.RoutingHead{C2C: &msg.C2C{ToUin: proto.Some(target)}},
 		ContentHead: &msg.ContentHead{PkgNum: proto.Some(pkgNum), PkgIndex: proto.Some(pkgIndex), DivSeq: proto.Some(pkgDiv)},
@@ -174,6 +199,7 @@ func (c *QQClient) buildFriendSendingPacket(target int64, msgSeq, r, pkgNum, pkg
 
 // MessageSvc.PbSendMsg
 func (c *QQClient) buildGroupTempSendingPacket(groupUin, target int64, msgSeq, r int32, time int64, m *message.SendingMessage) (uint16, []byte) {
+	elems, ptt := splitPrivateVoice(m.Elements)
 	req := &msg.SendMessageRequest{
 		RoutingHead: &msg.RoutingHead{GrpTmp: &msg.GrpTmp{
 			GroupUin: proto.Some(groupUin),
@@ -182,7 +208,8 @@ func (c *QQClient) buildGroupTempSendingPacket(groupUin, target int64, msgSeq, r
 		ContentHead: &msg.ContentHead{PkgNum: proto.Int32(1)},
 		MsgBody: &msg.MessageBody{
 			RichText: &msg.RichText{
-				Elems: message.ToProtoElems(m.Elements, false),
+				Elems: message.ToProtoElems(elems, false),
+				Ptt:   ptt,
 			},
 		},
 		MsgSeq:     proto.Some(msgSeq),
@@ -194,6 +221,7 @@ func (c *QQClient) buildGroupTempSendingPacket(groupUin, target int64, msgSeq, r
 }
 
 func (c *QQClient) buildWPATempSendingPacket(uin int64, sig []byte, msgSeq, r int32, time int64, m *message.SendingMessage) (uint16, []byte) {
+	elems, ptt := splitPrivateVoice(m.Elements)
 	req := &msg.SendMessageRequest{
 		RoutingHead: &msg.RoutingHead{WpaTmp: &msg.WPATmp{
 			ToUin: proto.Uint64(uint64(uin)),
@@ -202,7 +230,8 @@ func (c *QQClient) buildWPATempSendingPacket(uin int64, sig []byte, msgSeq, r in
 		ContentHead: &msg.ContentHead{PkgNum: proto.Int32(1)},
 		MsgBody: &msg.MessageBody{
 			RichText: &msg.RichText{
-				Elems: message.ToProtoElems(m.Elements, false),
+				Elems: message.ToProtoElems(elems, false),
+				Ptt:   ptt,
 			},
 		},
 		MsgSeq:     proto.Some(msgSeq),

@@ -99,16 +99,18 @@ func TestLoginAnswer(t *testing.T) {
 		entry(84, 0, friend, self, 2, now),  // group request
 		entry(187, 0, friend, self, 3, now), // friend request
 		entry(529, 4, friend, self, 4, now), // file
-		entry(141, 11, friend, self, 5, now),
 	)
 	assert.Empty(t, offline)
 	assert.Equal(t, []int32{99}, live)
 
-	_, live = received(nil,
-		entry(141, 11, friend, self, 5, now), // temporary sessions are as after the login
-		entry(141, 11, friend, self, 6, now-3600),
-	)
-	assert.Equal(t, []int32{5, 99}, live)
+	// temporary sessions are reported however long they waited, and before the group list is there
+	for _, params := range []network.RequestParams{login, nil} {
+		_, live = received(params,
+			entry(141, 11, friend, self, 5, now),
+			entry(141, 11, friend, self, 6, now-3600),
+		)
+		assert.Equal(t, []int32{5, 6, 99}, live)
+	}
 }
 
 func TestMessageInTwoAnswersAtOnce(t *testing.T) {

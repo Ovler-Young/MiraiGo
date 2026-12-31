@@ -240,7 +240,7 @@ func (c *QQClient) parseTempMessage(msg *msg.Message) *message.TempMessage {
 	group := c.FindGroupByUin(msg.Head.C2CTmpMsgHead.GroupUin.Unwrap())
 	sender := &message.Sender{
 		Uin:      msg.Head.FromUin.Unwrap(),
-		Nickname: "Unknown",
+		Nickname: msg.Head.FromNick.Unwrap(), // the group list is not loaded during the login
 		IsFriend: false,
 	}
 	if group != nil {
@@ -252,14 +252,19 @@ func (c *QQClient) parseTempMessage(msg *msg.Message) *message.TempMessage {
 			sender.CardName = mem.CardName
 		}
 	}
-	return &message.TempMessage{
+	ret := &message.TempMessage{
 		Id:        msg.Head.MsgSeq.Unwrap(),
+		Time:      msg.Head.MsgTime.Unwrap(),
 		GroupCode: groupCode,
 		GroupName: groupName,
 		Self:      c.Uin,
 		Sender:    sender,
 		Elements:  message.ParseMessageElems(msg.Body.RichText.Elems),
 	}
+	if msg.Body.RichText.Attr != nil {
+		ret.InternalId = msg.Body.RichText.Attr.Random.Unwrap()
+	}
+	return ret
 }
 
 func (c *QQClient) messageBuilder(seq int32) *messageBuilder {
